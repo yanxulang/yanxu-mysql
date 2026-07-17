@@ -13,15 +13,23 @@
 
 [权限]
 文件 = []
-网络 = []
+网络 = ["*"]
 TCP监听 = []
 UDP绑定 = []
 环境 = []
 进程 = false
-原生扩展 = false
+原生扩展 = true
 
 [导出]
 默认 = "src/言库海豚.yx"
 
 [构建]
 目标 = "字节码"
+
+[原生]
+ABI = 2
+
+[原生.macos.arm64]
+文件 = "dist/aarch64-apple-darwin/libyanxu_mysql_native.dylib"
+校验和 = "3a707972c0d23486457612b5afd29d279efd17ef8586a46ed8711199ad84d65b"
+大小 = 5176224
