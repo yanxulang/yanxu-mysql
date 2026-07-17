@@ -1,0 +1,15 @@
+[package]
+name = "yanxu-mysql-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "YanXu ABI v2 MySQL and MariaDB backend"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+mysql = { version = "28.0.0", default-features = false, features = ["minimal-rust", "rustls-tls-ring"] }
+serde_json = "1.0.149"
