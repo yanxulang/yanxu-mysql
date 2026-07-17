@@ -718,9 +718,10 @@ fn execute_sql(
     if let Err(code) = validate_sql_and_parameters(sql, parameters) {
         return failure_response(code);
     }
+    let normalized_sql = normalize_placeholders(sql);
     let next_transaction_state = transaction_state_after(sql, resource.transaction_active);
     let result = run_operation(resource, timeout, request_id, |connection| {
-        let statement = connection.prep(sql)?;
+        let statement = connection.prep(&normalized_sql)?;
         let values = bound_parameters(&statement, parameters).map_err(NativeFailure::Code)?;
         collect_result(connection.exec_iter(&statement, Params::Positional(values))?)
     });
@@ -750,8 +751,9 @@ fn query_sql(
     if let Err(code) = validate_sql_and_parameters(sql, parameters) {
         return failure_response(code);
     }
+    let normalized_sql = normalize_placeholders(sql);
     let result = run_operation(resource, timeout, request_id, |connection| {
-        let statement = connection.prep(sql)?;
+        let statement = connection.prep(&normalized_sql)?;
         let values = bound_parameters(&statement, parameters).map_err(NativeFailure::Code)?;
         collect_result(connection.exec_iter(&statement, Params::Positional(values))?)
     });
@@ -821,8 +823,9 @@ fn prepare_statement(
     timeout: Option<u64>,
 ) -> Result<ResourceOutput, &'static str> {
     validate_sql_and_parameters(sql, &[])?;
+    let normalized_sql = normalize_placeholders(sql);
     let statement = run_operation(resource, timeout, None, |connection| {
-        Ok(connection.prep(sql)?)
+        Ok(connection.prep(&normalized_sql)?)
     })
     .map_err(native_failure_code)?;
     Ok(ResourceOutput::new(
@@ -1864,6 +1867,113 @@ fn validate_sql_and_parameters(sql: &str, parameters: &[Data]) -> Result<(), &'s
     Ok(())
 }
 
+fn normalize_placeholders(sql: &str) -> String {
+    #[derive(Clone, Copy, Eq, PartialEq)]
+    enum State {
+        Plain,
+        Single,
+        Double,
+        Identifier,
+        LineComment,
+        BlockComment,
+    }
+
+    let bytes = sql.as_bytes();
+    let mut output = Vec::with_capacity(bytes.len());
+    let mut state = State::Plain;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        let next = bytes.get(index + 1).copied();
+        match state {
+            State::Plain => match (byte, next) {
+                (b'\'', _) => {
+                    state = State::Single;
+                    output.push(byte);
+                    index += 1;
+                }
+                (b'"', _) => {
+                    state = State::Double;
+                    output.push(byte);
+                    index += 1;
+                }
+                (b'`', _) => {
+                    state = State::Identifier;
+                    output.push(byte);
+                    index += 1;
+                }
+                (b'#', _) => {
+                    state = State::LineComment;
+                    output.push(byte);
+                    index += 1;
+                }
+                (b'-', Some(b'-'))
+                    if bytes
+                        .get(index + 2)
+                        .is_none_or(|value| value.is_ascii_whitespace()) =>
+                {
+                    state = State::LineComment;
+                    output.extend_from_slice(b"--");
+                    index += 2;
+                }
+                (b'/', Some(b'*')) => {
+                    state = State::BlockComment;
+                    output.extend_from_slice(b"/*");
+                    index += 2;
+                }
+                (b'%', Some(b's')) => {
+                    output.push(b'?');
+                    index += 2;
+                }
+                _ => {
+                    output.push(byte);
+                    index += 1;
+                }
+            },
+            State::Single | State::Double | State::Identifier => {
+                output.push(byte);
+                index += 1;
+                if byte == b'\\' && index < bytes.len() {
+                    output.push(bytes[index]);
+                    index += 1;
+                    continue;
+                }
+                let delimiter = match state {
+                    State::Single => b'\'',
+                    State::Double => b'"',
+                    State::Identifier => b'`',
+                    _ => unreachable!(),
+                };
+                if byte == delimiter {
+                    if bytes.get(index) == Some(&delimiter) {
+                        output.push(delimiter);
+                        index += 1;
+                    } else {
+                        state = State::Plain;
+                    }
+                }
+            }
+            State::LineComment => {
+                output.push(byte);
+                index += 1;
+                if byte == b'\n' {
+                    state = State::Plain;
+                }
+            }
+            State::BlockComment => {
+                output.push(byte);
+                index += 1;
+                if byte == b'*' && bytes.get(index) == Some(&b'/') {
+                    output.push(b'/');
+                    index += 1;
+                    state = State::Plain;
+                }
+            }
+        }
+    }
+    String::from_utf8(output).expect("placeholder normalization preserves UTF-8")
+}
+
 fn transaction_state_after(sql: &str, current: bool) -> bool {
     let normalized = sql
         .trim()
@@ -2225,6 +2335,16 @@ mod tests {
     }
 
     #[test]
+    fn normalizes_only_executable_percent_placeholders() {
+        let sql =
+            "SELECT '%s', \"%s\", `%s` FROM t WHERE a = %s AND b = ? -- %s\n/* %s */ AND c = %s";
+        assert_eq!(
+            normalize_placeholders(sql),
+            "SELECT '%s', \"%s\", `%s` FROM t WHERE a = ? AND b = ? -- %s\n/* %s */ AND c = ?"
+        );
+    }
+
+    #[test]
     fn validates_safe_connection_configuration() {
         let values = BTreeMap::from([
             ("主机".into(), Data::String("127.0.0.1".into())),
@@ -2325,7 +2445,7 @@ mod tests {
         assert!(response_success(&parent_created));
         assert!(response_success(&execute_sql(
             &mut resource,
-            &format!("INSERT INTO {quoted_parent} (id, code) VALUES (?, ?)"),
+            &format!("INSERT INTO {quoted_parent} (id, code) VALUES (%s, %s)"),
             &[Data::Integer(1), Data::String("parent".into())],
             None,
             None,
@@ -2344,7 +2464,7 @@ mod tests {
         let inserted = execute_sql(
             &mut resource,
             &format!(
-                "INSERT INTO {quoted} (parent_id, name, score, profile, amount, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+                "INSERT INTO {quoted} (parent_id, name, score, profile, amount, created_at) VALUES (%s, %s, %s, %s, %s, %s)"
             ),
             &[
                 Data::Integer(1),
@@ -2360,7 +2480,7 @@ mod tests {
         assert!(response_success(&inserted));
         let selected = query_sql(
             &mut resource,
-            &format!("SELECT id, name, profile, amount, created_at FROM {quoted} WHERE name = ?"),
+            &format!("SELECT id, name, profile, amount, created_at FROM {quoted} WHERE name = %s"),
             &[Data::String("子衿'); DROP TABLE x; --".into())],
             None,
             None,
@@ -2371,12 +2491,14 @@ mod tests {
             .connection
             .as_mut()
             .unwrap()
-            .prep(format!("SELECT name FROM {quoted} WHERE id = ?"))
+            .prep(normalize_placeholders(&format!(
+                "SELECT name FROM {quoted} WHERE id = %s"
+            )))
             .unwrap();
         let prepared = StatementResource {
             magic: STATEMENT_MAGIC,
             statement: prepared,
-            sql: format!("SELECT name FROM {quoted} WHERE id = ?"),
+            sql: format!("SELECT name FROM {quoted} WHERE id = %s"),
             parent_connection: 0,
         };
         for _ in 0..2 {
@@ -2435,7 +2557,7 @@ mod tests {
         assert!(response_success(&begun));
         let changed = execute_sql(
             &mut resource,
-            &format!("UPDATE {quoted} SET name = ? WHERE id = ?"),
+            &format!("UPDATE {quoted} SET name = %s WHERE id = %s"),
             &[Data::String("回滚".into()), Data::Integer(1)],
             None,
             None,
