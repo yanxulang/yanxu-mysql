@@ -31,5 +31,5 @@ ABI = 2
 
 [原生.macos.arm64]
 文件 = "dist/aarch64-apple-darwin/libyanxu_mysql_native.dylib"
-校验和 = "3a707972c0d23486457612b5afd29d279efd17ef8586a46ed8711199ad84d65b"
-大小 = 5176224
+校验和 = "f1a71aa8f72495b4ddb326a88e1e022ae84ee80afcceb3017388a64c2dc33424"
+大小 = 5176320

@@ -134,6 +134,8 @@ pub struct ConnectionResource {
     connection: Option<Conn>,
     cancel_opts: Opts,
     tls_mode: String,
+    tls_cipher: Option<String>,
+    tls_version: Option<String>,
     server_version: String,
     server_flavor: String,
     connection_id: u32,
@@ -458,9 +460,10 @@ fn open_connection(values: &BTreeMap<String, Data>) -> Result<ConnectionResource
     let (mut connection, effective_opts) = connect(settings.primary, settings.fallback)?;
     let version_tuple = connection.server_version();
     let connection_id = connection.connection_id();
+    let tls_requested = effective_opts.get_ssl_opts().is_some();
     let (server_version, version_comment) = connection
         .query_first::<(String, String), _>("SELECT VERSION(), @@version_comment")
-        .map_err(|error| connect_error_code(&error))?
+        .map_err(|error| connect_error_code(&error, tls_requested))?
         .unwrap_or_else(|| {
             (
                 format!(
@@ -477,11 +480,17 @@ fn open_connection(values: &BTreeMap<String, Data>) -> Result<ConnectionResource
     } else {
         "MySQL"
     };
+    let tls_cipher =
+        nonempty_session_status(&mut connection, "SHOW SESSION STATUS LIKE 'Ssl_cipher'");
+    let tls_version =
+        nonempty_session_status(&mut connection, "SHOW SESSION STATUS LIKE 'Ssl_version'");
     Ok(ConnectionResource {
         magic: CONNECTION_MAGIC,
         connection: Some(connection),
         cancel_opts: effective_opts,
         tls_mode: settings.tls_label,
+        tls_cipher,
+        tls_version,
         server_version,
         server_flavor: flavor.into(),
         connection_id,
@@ -489,6 +498,15 @@ fn open_connection(values: &BTreeMap<String, Data>) -> Result<ConnectionResource
         transaction_deadline: None,
         operation_control: Arc::new(OperationControl::new()),
     })
+}
+
+fn nonempty_session_status(connection: &mut Conn, sql: &str) -> Option<String> {
+    connection
+        .query_first::<(String, String), _>(sql)
+        .ok()
+        .flatten()
+        .map(|(_, value)| value)
+        .filter(|value| !value.is_empty())
 }
 
 fn parse_open_settings(values: &BTreeMap<String, Data>) -> Result<OpenSettings, &'static str> {
@@ -586,6 +604,7 @@ fn parse_open_settings(values: &BTreeMap<String, Data>) -> Result<OpenSettings, 
 }
 
 fn connect(primary: Opts, fallback: Option<Opts>) -> Result<(Conn, Opts), &'static str> {
+    let tls_requested = primary.get_ssl_opts().is_some();
     match Conn::new(primary.clone()) {
         Ok(connection) => Ok((connection, primary)),
         Err(error)
@@ -595,9 +614,9 @@ fn connect(primary: Opts, fallback: Option<Opts>) -> Result<(Conn, Opts), &'stat
             let fallback = fallback.unwrap();
             Conn::new(fallback.clone())
                 .map(|connection| (connection, fallback))
-                .map_err(|error| connect_error_code(&error))
+                .map_err(|error| connect_error_code(&error, false))
         }
-        Err(error) => Err(connect_error_code(&error)),
+        Err(error) => Err(connect_error_code(&error, tls_requested)),
     }
 }
 
@@ -1669,6 +1688,24 @@ fn information(resource: &mut ConnectionResource) -> Data {
     );
     info.insert("TLS模式".into(), Data::String(resource.tls_mode.clone()));
     info.insert(
+        "TLS已加密".into(),
+        Data::Bool(resource.tls_cipher.is_some()),
+    );
+    info.insert(
+        "TLS密码套件".into(),
+        resource
+            .tls_cipher
+            .as_ref()
+            .map_or(Data::Nil, |value| Data::String(value.clone())),
+    );
+    info.insert(
+        "TLS版本".into(),
+        resource
+            .tls_version
+            .as_ref()
+            .map_or(Data::Nil, |value| Data::String(value.clone())),
+    );
+    info.insert(
         "连接标识".into(),
         Data::Integer(i64::from(resource.connection_id)),
     );
@@ -1835,9 +1872,17 @@ fn mysql_error_code(error: &MyError) -> &'static str {
     }
 }
 
-fn connect_error_code(error: &MyError) -> &'static str {
+fn connect_error_code(error: &MyError, tls_requested: bool) -> &'static str {
     match error {
         MyError::TlsError(_) | MyError::DriverError(DriverError::TlsNotSupported) => {
+            "MYSQL_CONNECT_TLS"
+        }
+        MyError::CodecError(error)
+            if tls_requested
+                && std::error::Error::source(error)
+                    .and_then(|source| source.downcast_ref::<io::Error>())
+                    .is_some_and(|error| error.kind() == io::ErrorKind::InvalidData) =>
+        {
             "MYSQL_CONNECT_TLS"
         }
         _ => mysql_error_code(error),
@@ -2391,6 +2436,47 @@ mod tests {
     }
 
     #[test]
+    fn configures_tls_without_dangerous_overrides() {
+        let root_path = PathBuf::from("/tmp/yanxu-mysql-test-ca.pem");
+        let mut values = BTreeMap::from([
+            (
+                "地址".into(),
+                Data::String("mysql://user:secret@localhost:3306/test".into()),
+            ),
+            ("TLS".into(), Data::String("验证完整".into())),
+            (
+                "选项".into(),
+                Data::Map(BTreeMap::from([(
+                    "根证书路径".into(),
+                    Data::String(root_path.to_string_lossy().into_owned()),
+                )])),
+            ),
+        ]);
+        let settings = parse_open_settings(&values).unwrap();
+        let ssl = settings.primary.get_ssl_opts().unwrap();
+        assert_eq!(ssl.root_cert_path(), Some(root_path.as_path()));
+        assert!(!ssl.accept_invalid_certs());
+        assert!(!ssl.skip_domain_validation());
+        assert!(settings.fallback.is_none());
+
+        values.insert("TLS".into(), Data::String("优先".into()));
+        let settings = parse_open_settings(&values).unwrap();
+        assert!(settings.primary.get_ssl_opts().is_some());
+        assert!(
+            settings
+                .fallback
+                .as_ref()
+                .is_some_and(|fallback| fallback.get_ssl_opts().is_none())
+        );
+
+        values.insert("TLS".into(), Data::String("跳过验证".into()));
+        assert!(matches!(
+            parse_open_settings(&values),
+            Err("MYSQL_OPEN_TLS")
+        ));
+    }
+
+    #[test]
     fn coalesces_concurrent_cancellation_requests() {
         let control = Arc::new(OperationControl::new());
         control.begin(Some("request-1")).unwrap();
@@ -2433,6 +2519,61 @@ mod tests {
             _ if std::env::var("CI").is_ok() => panic!("CI must provide {name}"),
             _ => None,
         }
+    }
+
+    fn tls_service_configuration(names: [&str; 4]) -> Option<[String; 4]> {
+        if names.iter().all(|name| std::env::var_os(name).is_none())
+            && std::env::var_os("CI").is_none()
+        {
+            return None;
+        }
+        Some(names.map(|name| {
+            std::env::var(name)
+                .unwrap_or_else(|_| panic!("{name} is required for the TLS integration test"))
+        }))
+    }
+
+    fn tls_values(address: String, root_path: String, mode: &str) -> BTreeMap<String, Data> {
+        BTreeMap::from([
+            ("地址".into(), Data::String(address)),
+            ("TLS".into(), Data::String(mode.into())),
+            (
+                "选项".into(),
+                Data::Map(BTreeMap::from([
+                    ("根证书路径".into(), Data::String(root_path)),
+                    ("连接超时毫秒".into(), Data::Integer(2_000)),
+                    ("读取超时毫秒".into(), Data::Integer(2_000)),
+                    ("写入超时毫秒".into(), Data::Integer(2_000)),
+                ])),
+            ),
+        ])
+    }
+
+    fn tls_service_lifecycle(names: [&str; 4], expected_flavor: &str) {
+        let Some([address, bad_host_address, root_path, bad_root_path]) =
+            tls_service_configuration(names)
+        else {
+            return;
+        };
+        let values = tls_values(address.clone(), root_path.clone(), "验证完整");
+        let resource = open_connection(&values).unwrap();
+        assert_eq!(resource.server_flavor, expected_flavor);
+        assert_eq!(resource.tls_mode, "验证完整");
+        assert!(resource.tls_cipher.is_some());
+        assert!(resource.tls_version.is_some());
+        drop(resource);
+
+        let bad_host = tls_values(bad_host_address.clone(), root_path, "验证完整");
+        assert_eq!(open_connection(&bad_host).err(), Some("MYSQL_CONNECT_TLS"));
+
+        let bad_root = tls_values(address.clone(), bad_root_path.clone(), "验证完整");
+        assert_eq!(open_connection(&bad_root).err(), Some("MYSQL_CONNECT_TLS"));
+
+        let prefer_with_bad_root = tls_values(address, bad_root_path, "优先");
+        assert_eq!(
+            open_connection(&prefer_with_bad_root).err(),
+            Some("MYSQL_CONNECT_TLS")
+        );
     }
 
     fn service_lifecycle(name: &str, expected_flavor: &str) {
@@ -2648,5 +2789,31 @@ mod tests {
     #[test]
     fn real_mariadb_lifecycle_when_configured() {
         service_lifecycle("YANXU_MARIADB_TEST_URL", "MariaDB");
+    }
+
+    #[test]
+    fn real_mysql_tls_when_configured() {
+        tls_service_lifecycle(
+            [
+                "YANXU_MYSQL_TLS_TEST_URL",
+                "YANXU_MYSQL_TLS_BAD_HOST_URL",
+                "YANXU_MYSQL_TLS_ROOT_PATH",
+                "YANXU_MYSQL_TLS_BAD_ROOT_PATH",
+            ],
+            "MySQL",
+        );
+    }
+
+    #[test]
+    fn real_mariadb_tls_when_configured() {
+        tls_service_lifecycle(
+            [
+                "YANXU_MARIADB_TLS_TEST_URL",
+                "YANXU_MARIADB_TLS_BAD_HOST_URL",
+                "YANXU_MARIADB_TLS_ROOT_PATH",
+                "YANXU_MARIADB_TLS_BAD_ROOT_PATH",
+            ],
+            "MariaDB",
+        );
     }
 }
