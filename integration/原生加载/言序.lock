@@ -5,7 +5,7 @@ generator = "1.1.12"
 
 [root_dependencies]
 "言库" = "言库@1.0.0#52875d5e81f8-66de54972fc3e521"
-"言库海豚" = "言库海豚@0.1.0#e526f172db95-8d3b6978f18ef0d1"
+"言库海豚" = "言库海豚@0.1.0#e526f172db95-055ce414a9239f69"
 
 [root_dev_dependencies]
 
@@ -29,11 +29,11 @@ minimum_yanxu = ">=1.1.11"
 "默认" = "src/言库.yx"
 
 [[package]]
-id = "言库海豚@0.1.0#e526f172db95-8d3b6978f18ef0d1"
+id = "言库海豚@0.1.0#e526f172db95-055ce414a9239f69"
 name = "言库海豚"
 version = "0.1.0"
 source = "path:../.."
-checksum = "8d3b6978f18ef0d104018cd521b16c16de49c0be5ccc9ce606c11716bd35934b"
+checksum = "055ce414a9239f69ab271fde3bb29b049037ffcdb5664dbe99b05a696948ba43"
 entry = "src/言库海豚.yx"
 target = "aarch64-apple-darwin"
 minimum_yanxu = ">=1.1.12"
@@ -48,8 +48,8 @@ minimum_yanxu = ">=1.1.12"
 abi = 2
 target = "aarch64-apple-darwin"
 path = "dist/aarch64-apple-darwin/libyanxu_mysql_native.dylib"
-checksum = "ac2ec6c19032c31e9d4fd4ed1d1d41f11e8c480d5c3cdb1c35202adac8228452"
-size = 5174832
+checksum = "f4b5df53b47bef1991d3807fa802e1a26dc625a406ddfed7a8644adbc4018475"
+size = 5198480
 
 [[package]]
 id = "言录@1.0.0#4aa44851d793-c54abeddd65b8ba4"

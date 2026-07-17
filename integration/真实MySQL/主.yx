@@ -204,6 +204,18 @@
 
 测试.相等（数据库.查询（（「SELECT count(*) AS count FROM yanxu_driver_public WHERE 」 加 标签条件.SQL），标签条件.参数（））.标量（），1）；
 
+定 往返资料：典 为 数据库.查询（「SELECT profile FROM yanxu_driver_public WHERE name = %s」，【「子衿」】）.首行（）【「profile」】；
+
+测试.相等（往返资料【「等级」】，10）；
+
+定 往返标签：列 为 往返资料【「标签」】；
+
+测试.相等（长度（往返标签），2）；
+
+测试.相等（往返标签【0】，「稳定」）；
+
+测试.相等（往返标签【1】，「数据库」）；
+
 定 结构：典 为 数据库.当前表结构（「yanxu_driver_public」）；
 
 测试.断言（结构【「存在」】，「结构反射应找到集成表」）；

@@ -142,6 +142,7 @@ pub struct ConnectionResource {
     transaction_active: bool,
     transaction_deadline: Option<Instant>,
     operation_control: Arc<OperationControl>,
+    mariadb_json_columns: BTreeMap<(String, String, String), bool>,
 }
 
 pub struct StatementResource {
@@ -278,8 +279,16 @@ struct QueryOutput {
     columns: Vec<String>,
     rows: Vec<Data>,
     metadata: Vec<Data>,
+    mariadb_json_candidates: Vec<Option<ColumnSource>>,
     affected_rows: u64,
     last_insert_id: Option<u64>,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct ColumnSource {
+    schema: String,
+    table: String,
+    column: String,
 }
 
 enum NativeFailure {
@@ -497,6 +506,7 @@ fn open_connection(values: &BTreeMap<String, Data>) -> Result<ConnectionResource
         transaction_active: false,
         transaction_deadline: None,
         operation_control: Arc::new(OperationControl::new()),
+        mariadb_json_columns: BTreeMap::new(),
     })
 }
 
@@ -750,6 +760,7 @@ fn execute_sql(
     });
     match result {
         Ok(output) => {
+            resource.mariadb_json_columns.clear();
             resource.transaction_active = next_transaction_state;
             if !next_transaction_state {
                 resource.transaction_deadline = None;
@@ -781,7 +792,10 @@ fn query_sql(
         collect_result(connection.exec_iter(&statement, Params::Positional(values))?)
     });
     match result {
-        Ok(output) => query_response(output, resource),
+        Ok(mut output) => match decode_mariadb_json_aliases(resource, &mut output) {
+            Ok(()) => query_response(output, resource),
+            Err(error) => native_failure_response(error),
+        },
         Err(error) => native_failure_response(error),
     }
 }
@@ -806,6 +820,10 @@ fn collect_result<T: Protocol>(
         .iter()
         .enumerate()
         .map(|(index, column)| column_metadata(index, column))
+        .collect::<Vec<_>>();
+    let mariadb_json_candidates = columns
+        .iter()
+        .map(mariadb_json_candidate)
         .collect::<Vec<_>>();
     let mut rows = Vec::new();
     let mut bytes = 0_usize;
@@ -834,6 +852,7 @@ fn collect_result<T: Protocol>(
         columns: names,
         rows,
         metadata,
+        mariadb_json_candidates,
         affected_rows,
         last_insert_id,
     })
@@ -880,11 +899,14 @@ fn execute_prepared(
         collect_result(connection.exec_iter(&statement, Params::Positional(values))?)
     });
     match result {
-        Ok(output) => success_response(
-            output.affected_rows,
-            output.last_insert_id,
-            native_metadata(resource, output.metadata),
-        ),
+        Ok(output) => {
+            resource.mariadb_json_columns.clear();
+            success_response(
+                output.affected_rows,
+                output.last_insert_id,
+                native_metadata(resource, output.metadata),
+            )
+        }
         Err(error) => native_failure_response(error),
     }
 }
@@ -905,7 +927,10 @@ fn query_prepared(
         collect_result(connection.exec_iter(&statement, Params::Positional(values))?)
     });
     match result {
-        Ok(output) => query_response(output, resource),
+        Ok(mut output) => match decode_mariadb_json_aliases(resource, &mut output) {
+            Ok(()) => query_response(output, resource),
+            Err(error) => native_failure_response(error),
+        },
         Err(error) => native_failure_response(error),
     }
 }
@@ -1569,6 +1594,133 @@ fn decode_bytes(value: &[u8], column: &mysql::Column) -> Result<Data, NativeFail
             .map(Data::String)
             .unwrap_or_else(|error| Data::Bytes(error.into_bytes()))),
     }
+}
+
+fn mariadb_json_candidate(column: &mysql::Column) -> Option<ColumnSource> {
+    use ColumnType::*;
+    if !matches!(
+        column.column_type(),
+        MYSQL_TYPE_TINY_BLOB | MYSQL_TYPE_MEDIUM_BLOB | MYSQL_TYPE_LONG_BLOB | MYSQL_TYPE_BLOB
+    ) || (column.character_set() != 63 && !column.flags().contains(ColumnFlags::BINARY_FLAG))
+    {
+        return None;
+    }
+    let source = ColumnSource {
+        schema: column.schema_str().into_owned(),
+        table: column.org_table_str().into_owned(),
+        column: column.org_name_str().into_owned(),
+    };
+    if source.schema.is_empty() || source.table.is_empty() || source.column.is_empty() {
+        None
+    } else {
+        Some(source)
+    }
+}
+
+fn decode_mariadb_json_aliases(
+    resource: &mut ConnectionResource,
+    output: &mut QueryOutput,
+) -> Result<(), NativeFailure> {
+    if resource.server_flavor != "MariaDB" {
+        return Ok(());
+    }
+    let mut tables = BTreeMap::<(String, String), Vec<(usize, String)>>::new();
+    for (index, source) in output.mariadb_json_candidates.iter().enumerate() {
+        let Some(source) = source else {
+            continue;
+        };
+        tables
+            .entry((source.schema.clone(), source.table.clone()))
+            .or_default()
+            .push((index, source.column.clone()));
+    }
+    for (table, candidates) in tables {
+        let has_unknown_column = candidates.iter().any(|(_, column)| {
+            !resource.mariadb_json_columns.contains_key(&(
+                table.0.clone(),
+                table.1.clone(),
+                column.clone(),
+            ))
+        });
+        if has_unknown_column {
+            let connection = resource
+                .connection
+                .as_mut()
+                .ok_or(NativeFailure::Code("MYSQL_CONNECTION_CLOSED"))?;
+            let checks: Vec<(String, String)> = connection.exec(
+                "SELECT CONSTRAINT_NAME, CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = ? AND TABLE_NAME = ?",
+                (&table.0, &table.1),
+            )?;
+            for (_, column) in &candidates {
+                let key = (table.0.clone(), table.1.clone(), column.clone());
+                resource.mariadb_json_columns.entry(key).or_insert_with(|| {
+                    checks
+                        .iter()
+                        .any(|(_, clause)| mariadb_json_check_matches(clause, column))
+                });
+            }
+        }
+        for (index, source_column) in candidates {
+            let key = (table.0.clone(), table.1.clone(), source_column);
+            if resource.mariadb_json_columns.get(&key) != Some(&true) {
+                continue;
+            }
+            let result_column = output
+                .columns
+                .get(index)
+                .ok_or(NativeFailure::Code("MYSQL_RESULT_JSON_METADATA"))?;
+            for row in &mut output.rows {
+                let Data::Map(row) = row else {
+                    return Err(NativeFailure::Code("MYSQL_RESULT_TYPE"));
+                };
+                let Some(value) = row.get_mut(result_column) else {
+                    return Err(NativeFailure::Code("MYSQL_RESULT_TYPE"));
+                };
+                if let Data::Bytes(bytes) = value {
+                    *value = serde_json::from_slice(bytes)
+                        .map(json_to_data)
+                        .map_err(|_| NativeFailure::Code("MYSQL_RESULT_JSON"))?;
+                }
+            }
+            let Some(Data::Map(metadata)) = output.metadata.get_mut(index) else {
+                return Err(NativeFailure::Code("MYSQL_RESULT_JSON_METADATA"));
+            };
+            metadata.insert("类型".into(), Data::String("言据".into()));
+            metadata.insert(
+                "数据库类型".into(),
+                Data::String("MARIADB_JSON_ALIAS".into()),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn mariadb_json_check_matches(clause: &str, column: &str) -> bool {
+    let mut expression = clause.trim();
+    while expression.starts_with('(') && expression.ends_with(')') {
+        expression = expression[1..expression.len() - 1].trim();
+    }
+    let Some(open) = expression.find('(') else {
+        return false;
+    };
+    if !expression[..open].trim().eq_ignore_ascii_case("json_valid") || !expression.ends_with(')') {
+        return false;
+    }
+    let identifier = expression[open + 1..expression.len() - 1].trim();
+    let identifier = if identifier.starts_with('`') && identifier.ends_with('`') {
+        let mut decoded = String::new();
+        let mut characters = identifier[1..identifier.len() - 1].chars().peekable();
+        while let Some(character) = characters.next() {
+            if character == '`' && characters.next_if_eq(&'`').is_none() {
+                return false;
+            }
+            decoded.push(character);
+        }
+        decoded
+    } else {
+        identifier.into()
+    };
+    identifier == column || identifier.eq_ignore_ascii_case(column)
 }
 
 fn format_mysql_date(
@@ -2398,6 +2550,30 @@ mod tests {
     }
 
     #[test]
+    fn recognizes_only_mariadb_json_alias_constraints() {
+        assert!(mariadb_json_check_matches(
+            "json_valid(`profile`)",
+            "profile"
+        ));
+        assert!(mariadb_json_check_matches(
+            "( JSON_VALID ( `profile` ) )",
+            "profile"
+        ));
+        assert!(mariadb_json_check_matches(
+            "json_valid(`odd``name`)",
+            "odd`name"
+        ));
+        assert!(!mariadb_json_check_matches(
+            "json_valid(`profile`) AND 1 = 1",
+            "profile"
+        ));
+        assert!(!mariadb_json_check_matches(
+            "json_valid(`payload`)",
+            "profile"
+        ));
+    }
+
+    #[test]
     fn tracks_transaction_controls_only_at_top_level() {
         assert!(transaction_state_after("START TRANSACTION", false));
         assert!(transaction_state_after("ROLLBACK TO SAVEPOINT `a`", true));
@@ -2624,7 +2800,7 @@ mod tests {
         let created = execute_sql(
             &mut resource,
             &format!(
-                "CREATE TABLE {quoted} (id BIGINT PRIMARY KEY AUTO_INCREMENT, parent_id BIGINT NOT NULL, name VARCHAR(64) NOT NULL, score INT NOT NULL, profile JSON NULL, amount DECIMAL(30, 4), created_at DATETIME(6), CONSTRAINT fk_parent FOREIGN KEY (parent_id) REFERENCES {quoted_parent}(id) ON UPDATE CASCADE ON DELETE RESTRICT, CONSTRAINT ck_score CHECK (score >= 0), UNIQUE KEY uq_name_score (name, score), KEY idx_score_name (score, name)) ENGINE=InnoDB"
+                "CREATE TABLE {quoted} (id BIGINT PRIMARY KEY AUTO_INCREMENT, parent_id BIGINT NOT NULL, name VARCHAR(64) NOT NULL, score INT NOT NULL, profile JSON NULL, payload LONGBLOB, amount DECIMAL(30, 4), created_at DATETIME(6), CONSTRAINT fk_parent FOREIGN KEY (parent_id) REFERENCES {quoted_parent}(id) ON UPDATE CASCADE ON DELETE RESTRICT, CONSTRAINT ck_score CHECK (score >= 0), UNIQUE KEY uq_name_score (name, score), KEY idx_score_name (score, name)) ENGINE=InnoDB"
             ),
             &[],
             None,
@@ -2632,16 +2808,18 @@ mod tests {
         );
         assert!(response_success(&created));
         let profile = Data::Map(BTreeMap::from([("等级".into(), Data::Integer(10))]));
+        let payload = Data::Bytes(br#"{"looks":"json"}"#.to_vec());
         let inserted = execute_sql(
             &mut resource,
             &format!(
-                "INSERT INTO {quoted} (parent_id, name, score, profile, amount, created_at) VALUES (%s, %s, %s, %s, %s, %s)"
+                "INSERT INTO {quoted} (parent_id, name, score, profile, payload, amount, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s)"
             ),
             &[
                 Data::Integer(1),
                 Data::String("子衿'); DROP TABLE x; --".into()),
                 Data::Integer(10),
-                profile,
+                profile.clone(),
+                payload.clone(),
                 Data::String("12345678901234567890.1250".into()),
                 Data::String("2026-07-17 12:34:56.123456".into()),
             ],
@@ -2649,15 +2827,42 @@ mod tests {
             None,
         );
         assert!(response_success(&inserted));
+        let binary_only = query_sql(
+            &mut resource,
+            &format!("SELECT payload FROM {quoted} WHERE name = %s"),
+            &[Data::String("子衿'); DROP TABLE x; --".into())],
+            None,
+            None,
+        );
+        assert_eq!(
+            response_rows(&binary_only)[0]
+                .as_map()
+                .and_then(|row| row.get("payload")),
+            Some(&payload)
+        );
         let selected = query_sql(
             &mut resource,
-            &format!("SELECT id, name, profile, amount, created_at FROM {quoted} WHERE name = %s"),
+            &format!(
+                "SELECT id, name, profile, payload, amount, created_at FROM {quoted} WHERE name = %s"
+            ),
             &[Data::String("子衿'); DROP TABLE x; --".into())],
             None,
             None,
         );
         assert!(response_success(&selected));
         assert_eq!(response_rows(&selected).len(), 1);
+        assert_eq!(
+            response_rows(&selected)[0]
+                .as_map()
+                .and_then(|row| row.get("profile")),
+            Some(&profile)
+        );
+        assert_eq!(
+            response_rows(&selected)[0]
+                .as_map()
+                .and_then(|row| row.get("payload")),
+            Some(&payload)
+        );
         let prepared = resource
             .connection
             .as_mut()
@@ -2695,7 +2900,7 @@ mod tests {
             structure
                 .get("列")
                 .and_then(Data::as_array)
-                .is_some_and(|values| values.len() == 7)
+                .is_some_and(|values| values.len() == 8)
         );
         assert!(
             structure
