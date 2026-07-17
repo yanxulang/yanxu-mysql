@@ -5,7 +5,7 @@ generator = "1.1.12"
 
 [root_dependencies]
 "言库" = "言库@1.0.0#52875d5e81f8-66de54972fc3e521"
-"言库海豚" = "言库海豚@1.0.0#e526f172db95-46356a776be99ee9"
+"言库海豚" = "言库海豚@1.0.0#e526f172db95-5775421d442a3f5e"
 
 [root_dev_dependencies]
 
@@ -29,11 +29,11 @@ minimum_yanxu = ">=1.1.11"
 "默认" = "src/言库.yx"
 
 [[package]]
-id = "言库海豚@1.0.0#e526f172db95-46356a776be99ee9"
+id = "言库海豚@1.0.0#e526f172db95-5775421d442a3f5e"
 name = "言库海豚"
 version = "1.0.0"
 source = "path:../.."
-checksum = "46356a776be99ee9af9cbb1ba62fd63cea85a3c7ccb4d7e8884e7e18c00ec3b3"
+checksum = "5775421d442a3f5e77f265986c26d3b7bb21a81aad12c5c135acfbf8fb9e7793"
 entry = "src/言库海豚.yx"
 target = "aarch64-apple-darwin"
 minimum_yanxu = ">=1.1.12"

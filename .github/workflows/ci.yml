@@ -500,13 +500,17 @@ jobs:
           $artifact = "target/${{ matrix.target }}/release/yanxu_mysql_native.dll"
           $published = "dist/${{ matrix.target }}/yanxu_mysql_native.dll"
           foreach ($candidate in @($artifact, $published)) {
-            $details = (& llvm-readobj --file-headers --coff-exports --coff-imports $candidate | Out-String)
+            $headers = (& llvm-readobj --file-headers $candidate | Out-String)
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            if ($details -notmatch '${{ matrix.machine }}') { throw 'unexpected PE machine' }
-            if ($details -notmatch 'Name: yanxu_native_module_v2') { throw 'missing ABI v2 export' }
-            if ($details -match '(?i)VCRUNTIME|MSVCP|UCRTBASE') { throw 'dynamic MSVC runtime import found' }
-            if ($details -match '(?i)lib(mysql|maria|ssl|crypto)') { throw 'unexpected database or TLS import found' }
-            $exports = [regex]::Matches($details, '(?m)^\s*Name:\s+(\S+)\s*$')
+            $exportDetails = (& llvm-readobj --coff-exports $candidate | Out-String)
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $imports = (& llvm-readobj --coff-imports $candidate | Out-String)
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($headers -notmatch '${{ matrix.machine }}') { throw 'unexpected PE machine' }
+            if ($exportDetails -notmatch 'Name: yanxu_native_module_v2') { throw 'missing ABI v2 export' }
+            if ($imports -match '(?i)VCRUNTIME|MSVCP|UCRTBASE') { throw 'dynamic MSVC runtime import found' }
+            if ($imports -match '(?i)lib(mysql|maria|ssl|crypto)') { throw 'unexpected database or TLS import found' }
+            $exports = [regex]::Matches($exportDetails, '(?m)^\s*Name:\s+(\S+)\s*$')
             if ($exports.Count -ne 1 -or $exports[0].Groups[1].Value -ne 'yanxu_native_module_v2') {
               throw 'unexpected native export surface'
             }
