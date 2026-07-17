@@ -1113,98 +1113,323 @@ fn table_structure(resource: &mut ConnectionResource, schema: &str, table: &str)
         return failure_response("MYSQL_TABLE_NAME");
     }
     catalog_operation(resource, |connection| {
-        let kind = connection.exec_first::<String, _, _>(
-            "SELECT TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
+        let overview = connection.exec_first::<Row, _, _>(
+            "SELECT TABLE_TYPE, ENGINE, TABLE_COLLATION, TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
             (schema, table),
         )?;
-        let Some(kind) = kind else {
+        let Some(overview) = overview else {
             return Ok(missing_table_structure(schema, table));
         };
-        let rows: Vec<Row> = connection.exec(
-            "SELECT COLUMN_NAME, ORDINAL_POSITION, COLUMN_DEFAULT, IS_NULLABLE, DATA_TYPE, COLUMN_TYPE, CHARACTER_MAXIMUM_LENGTH, NUMERIC_PRECISION, NUMERIC_SCALE, COLUMN_KEY, EXTRA, COLLATION_NAME, GENERATION_EXPRESSION FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION",
-            (schema, table),
-        )?;
-        let mut fields = Vec::new();
-        let mut primary = Vec::new();
-        for row in rows {
-            let name = row.get::<String, _>(0).unwrap_or_default();
-            let key = row.get::<String, _>(9).unwrap_or_default();
-            if key == "PRI" {
-                primary.push(Data::String(name.clone()));
-            }
-            fields.push(Data::Map(BTreeMap::from([
-                ("名称".into(), Data::String(name)),
-                (
-                    "序号".into(),
-                    row.get::<u64, _>(1).map_or(Data::Nil, safe_integer_u64),
-                ),
-                (
-                    "默认".into(),
-                    row.get::<Option<String>, _>(2)
-                        .flatten()
-                        .map_or(Data::Nil, Data::String),
-                ),
-                (
-                    "可空".into(),
-                    Data::Bool(row.get::<String, _>(3).is_some_and(|value| value == "YES")),
-                ),
-                (
-                    "数据库类型".into(),
-                    Data::String(row.get::<String, _>(4).unwrap_or_default()),
-                ),
-                (
-                    "完整类型".into(),
-                    Data::String(row.get::<String, _>(5).unwrap_or_default()),
-                ),
-                (
-                    "字符长度".into(),
-                    row.get::<Option<u64>, _>(6)
-                        .flatten()
-                        .map_or(Data::Nil, safe_integer_u64),
-                ),
-                (
-                    "数值精度".into(),
-                    row.get::<Option<u64>, _>(7)
-                        .flatten()
-                        .map_or(Data::Nil, safe_integer_u64),
-                ),
-                (
-                    "数值小数位".into(),
-                    row.get::<Option<u64>, _>(8)
-                        .flatten()
-                        .map_or(Data::Nil, safe_integer_u64),
-                ),
-                ("键".into(), Data::String(key)),
-                (
-                    "附加".into(),
-                    Data::String(row.get::<String, _>(10).unwrap_or_default()),
-                ),
-                (
-                    "排序规则".into(),
-                    row.get::<Option<String>, _>(11)
-                        .flatten()
-                        .map_or(Data::Nil, Data::String),
-                ),
-                (
-                    "生成表达式".into(),
-                    row.get::<Option<String>, _>(12)
-                        .flatten()
-                        .map_or(Data::Nil, Data::String),
-                ),
-            ])));
-        }
+        let kind = overview.get::<String, _>(0).unwrap_or_default();
+        let (columns, primary) = column_information(connection, schema, table)?;
+        let constraints = constraint_information(connection, schema, table)?;
+        let indexes = index_information(connection, schema, table)?;
+        let foreign_keys = foreign_key_information(connection, schema, table)?;
         Ok(Data::Map(BTreeMap::from([
             ("存在".into(), Data::Bool(true)),
             ("模式".into(), Data::String(schema.into())),
             ("名称".into(), Data::String(table.into())),
             ("种类".into(), Data::String(table_kind(&kind).into())),
-            ("字段".into(), Data::Array(fields)),
+            (
+                "引擎".into(),
+                overview
+                    .get::<Option<String>, _>(1)
+                    .flatten()
+                    .map_or(Data::Nil, Data::String),
+            ),
+            (
+                "排序规则".into(),
+                overview
+                    .get::<Option<String>, _>(2)
+                    .flatten()
+                    .map_or(Data::Nil, Data::String),
+            ),
+            (
+                "注释".into(),
+                overview
+                    .get::<Option<String>, _>(3)
+                    .flatten()
+                    .filter(|value| !value.is_empty())
+                    .map_or(Data::Nil, Data::String),
+            ),
+            ("列".into(), Data::Array(columns)),
             ("主键".into(), Data::Array(primary)),
-            ("约束".into(), Data::Array(Vec::new())),
-            ("索引".into(), Data::Array(Vec::new())),
-            ("外键".into(), Data::Array(Vec::new())),
+            ("约束".into(), Data::Array(constraints)),
+            ("索引".into(), Data::Array(indexes)),
+            ("外键".into(), Data::Array(foreign_keys)),
         ])))
     })
+}
+
+fn column_information(
+    connection: &mut Conn,
+    schema: &str,
+    table: &str,
+) -> Result<(Vec<Data>, Vec<Data>), MyError> {
+    let rows: Vec<Row> = connection.exec(
+        "SELECT COLUMN_NAME, ORDINAL_POSITION, COLUMN_DEFAULT, IS_NULLABLE, DATA_TYPE, COLUMN_TYPE, CHARACTER_MAXIMUM_LENGTH, NUMERIC_PRECISION, NUMERIC_SCALE, DATETIME_PRECISION, COLUMN_KEY, EXTRA, COLLATION_NAME, GENERATION_EXPRESSION, COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION",
+        (schema, table),
+    )?;
+    let mut columns = Vec::new();
+    let mut primary = Vec::new();
+    for row in rows {
+        let name = row.get::<String, _>(0).unwrap_or_default();
+        let key = row.get::<String, _>(10).unwrap_or_default();
+        let extra = row.get::<String, _>(11).unwrap_or_default();
+        if key == "PRI" {
+            primary.push(Data::String(name.clone()));
+        }
+        columns.push(Data::Map(BTreeMap::from([
+            ("名称".into(), Data::String(name)),
+            (
+                "序号".into(),
+                row.get::<u64, _>(1)
+                    .map(|value| value.saturating_sub(1))
+                    .map_or(Data::Nil, safe_integer_u64),
+            ),
+            (
+                "默认值".into(),
+                row.get::<Option<String>, _>(2)
+                    .flatten()
+                    .map_or(Data::Nil, Data::String),
+            ),
+            (
+                "可空".into(),
+                Data::Bool(row.get::<String, _>(3).is_some_and(|value| value == "YES")),
+            ),
+            (
+                "类型".into(),
+                Data::String(row.get::<String, _>(4).unwrap_or_default()),
+            ),
+            (
+                "数据库类型".into(),
+                Data::String(row.get::<String, _>(5).unwrap_or_default()),
+            ),
+            (
+                "最大长度".into(),
+                row.get::<Option<u64>, _>(6)
+                    .flatten()
+                    .map_or(Data::Nil, safe_integer_u64),
+            ),
+            (
+                "数值精度".into(),
+                row.get::<Option<u64>, _>(7)
+                    .flatten()
+                    .map_or(Data::Nil, safe_integer_u64),
+            ),
+            (
+                "数值刻度".into(),
+                row.get::<Option<u64>, _>(8)
+                    .flatten()
+                    .map_or(Data::Nil, safe_integer_u64),
+            ),
+            (
+                "时间精度".into(),
+                row.get::<Option<u64>, _>(9)
+                    .flatten()
+                    .map_or(Data::Nil, safe_integer_u64),
+            ),
+            ("键".into(), Data::String(key)),
+            ("附加".into(), Data::String(extra.clone())),
+            (
+                "自增".into(),
+                Data::Bool(extra.to_ascii_lowercase().contains("auto_increment")),
+            ),
+            (
+                "生成".into(),
+                Data::Bool(extra.to_ascii_lowercase().contains("generated")),
+            ),
+            (
+                "排序规则".into(),
+                row.get::<Option<String>, _>(12)
+                    .flatten()
+                    .map_or(Data::Nil, Data::String),
+            ),
+            (
+                "生成表达式".into(),
+                row.get::<Option<String>, _>(13)
+                    .flatten()
+                    .filter(|value| !value.is_empty())
+                    .map_or(Data::Nil, Data::String),
+            ),
+            (
+                "注释".into(),
+                row.get::<Option<String>, _>(14)
+                    .flatten()
+                    .filter(|value| !value.is_empty())
+                    .map_or(Data::Nil, Data::String),
+            ),
+        ])));
+    }
+    Ok((columns, primary))
+}
+
+fn constraint_information(
+    connection: &mut Conn,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<Data>, MyError> {
+    let rows: Vec<Row> = connection.exec(
+        "SELECT tc.CONSTRAINT_NAME, tc.CONSTRAINT_TYPE, cc.CHECK_CLAUSE FROM information_schema.TABLE_CONSTRAINTS AS tc LEFT JOIN information_schema.CHECK_CONSTRAINTS AS cc ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME WHERE tc.TABLE_SCHEMA = ? AND tc.TABLE_NAME = ? ORDER BY tc.CONSTRAINT_NAME",
+        (schema, table),
+    )?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let kind = row.get::<String, _>(1).unwrap_or_default();
+            Data::Map(BTreeMap::from([
+                (
+                    "名称".into(),
+                    Data::String(row.get::<String, _>(0).unwrap_or_default()),
+                ),
+                ("种类".into(), Data::String(constraint_kind(&kind).into())),
+                (
+                    "定义".into(),
+                    row.get::<Option<String>, _>(2)
+                        .flatten()
+                        .map_or(Data::Nil, Data::String),
+                ),
+                ("已验证".into(), Data::Bool(true)),
+            ]))
+        })
+        .collect())
+}
+
+struct IndexInfo {
+    unique: bool,
+    primary: bool,
+    kind: String,
+    columns: Vec<Data>,
+}
+
+fn index_information(
+    connection: &mut Conn,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<Data>, MyError> {
+    let rows: Vec<Row> = connection.exec(
+        "SELECT INDEX_NAME, NON_UNIQUE, SEQ_IN_INDEX, COLUMN_NAME, COLLATION, SUB_PART, INDEX_TYPE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY INDEX_NAME, SEQ_IN_INDEX",
+        (schema, table),
+    )?;
+    let mut indexes = BTreeMap::<String, IndexInfo>::new();
+    for row in rows {
+        let name = row.get::<String, _>(0).unwrap_or_default();
+        let entry = indexes.entry(name.clone()).or_insert_with(|| IndexInfo {
+            unique: row.get::<u8, _>(1).is_some_and(|value| value == 0),
+            primary: name == "PRIMARY",
+            kind: row.get::<String, _>(6).unwrap_or_default(),
+            columns: Vec::new(),
+        });
+        entry.columns.push(Data::Map(BTreeMap::from([
+            (
+                "序号".into(),
+                row.get::<u64, _>(2)
+                    .map(|value| value.saturating_sub(1))
+                    .map_or(Data::Nil, safe_integer_u64),
+            ),
+            (
+                "名称".into(),
+                row.get::<Option<String>, _>(3)
+                    .flatten()
+                    .map_or(Data::Nil, Data::String),
+            ),
+            (
+                "排序".into(),
+                row.get::<Option<String>, _>(4)
+                    .flatten()
+                    .map_or(Data::Nil, Data::String),
+            ),
+            (
+                "前缀长度".into(),
+                row.get::<Option<u64>, _>(5)
+                    .flatten()
+                    .map_or(Data::Nil, safe_integer_u64),
+            ),
+        ])));
+    }
+    Ok(indexes
+        .into_iter()
+        .map(|(name, info)| {
+            Data::Map(BTreeMap::from([
+                ("名称".into(), Data::String(name)),
+                ("唯一".into(), Data::Bool(info.unique)),
+                ("主键".into(), Data::Bool(info.primary)),
+                ("种类".into(), Data::String(info.kind)),
+                ("有效".into(), Data::Bool(true)),
+                ("列".into(), Data::Array(info.columns)),
+            ]))
+        })
+        .collect())
+}
+
+struct ForeignKeyInfo {
+    target_schema: String,
+    target_table: String,
+    update_rule: String,
+    delete_rule: String,
+    columns: Vec<Data>,
+}
+
+fn foreign_key_information(
+    connection: &mut Conn,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<Data>, MyError> {
+    let rows: Vec<Row> = connection.exec(
+        "SELECT kcu.CONSTRAINT_NAME, kcu.COLUMN_NAME, kcu.REFERENCED_TABLE_SCHEMA, kcu.REFERENCED_TABLE_NAME, kcu.REFERENCED_COLUMN_NAME, kcu.ORDINAL_POSITION, rc.UPDATE_RULE, rc.DELETE_RULE FROM information_schema.KEY_COLUMN_USAGE AS kcu JOIN information_schema.REFERENTIAL_CONSTRAINTS AS rc ON rc.CONSTRAINT_SCHEMA = kcu.CONSTRAINT_SCHEMA AND rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME WHERE kcu.TABLE_SCHEMA = ? AND kcu.TABLE_NAME = ? AND kcu.REFERENCED_TABLE_NAME IS NOT NULL ORDER BY kcu.CONSTRAINT_NAME, kcu.ORDINAL_POSITION",
+        (schema, table),
+    )?;
+    let mut keys = BTreeMap::<String, ForeignKeyInfo>::new();
+    for row in rows {
+        let name = row.get::<String, _>(0).unwrap_or_default();
+        let entry = keys.entry(name).or_insert_with(|| ForeignKeyInfo {
+            target_schema: row.get::<String, _>(2).unwrap_or_default(),
+            target_table: row.get::<String, _>(3).unwrap_or_default(),
+            update_rule: row.get::<String, _>(6).unwrap_or_default(),
+            delete_rule: row.get::<String, _>(7).unwrap_or_default(),
+            columns: Vec::new(),
+        });
+        entry.columns.push(Data::Map(BTreeMap::from([
+            (
+                "序号".into(),
+                row.get::<u64, _>(5)
+                    .map(|value| value.saturating_sub(1))
+                    .map_or(Data::Nil, safe_integer_u64),
+            ),
+            (
+                "列".into(),
+                Data::String(row.get::<String, _>(1).unwrap_or_default()),
+            ),
+            (
+                "目标列".into(),
+                Data::String(row.get::<String, _>(4).unwrap_or_default()),
+            ),
+        ])));
+    }
+    Ok(keys
+        .into_iter()
+        .map(|(name, info)| {
+            Data::Map(BTreeMap::from([
+                ("名称".into(), Data::String(name)),
+                ("目标模式".into(), Data::String(info.target_schema)),
+                ("目标表".into(), Data::String(info.target_table)),
+                ("更新规则".into(), Data::String(info.update_rule)),
+                ("删除规则".into(), Data::String(info.delete_rule)),
+                ("列".into(), Data::Array(info.columns)),
+                ("已验证".into(), Data::Bool(true)),
+            ]))
+        })
+        .collect())
+}
+
+fn constraint_kind(value: &str) -> &'static str {
+    match value {
+        "PRIMARY KEY" => "主键",
+        "UNIQUE" => "唯一",
+        "FOREIGN KEY" => "外键",
+        "CHECK" => "检查",
+        _ => "其他",
+    }
 }
 
 fn catalog_operation<F>(resource: &mut ConnectionResource, operation: F) -> Data
@@ -1225,7 +1450,10 @@ fn missing_table_structure(schema: &str, table: &str) -> Data {
         ("存在".into(), Data::Bool(false)),
         ("模式".into(), Data::String(schema.into())),
         ("名称".into(), Data::String(table.into())),
-        ("字段".into(), Data::Array(Vec::new())),
+        ("引擎".into(), Data::Nil),
+        ("排序规则".into(), Data::Nil),
+        ("注释".into(), Data::Nil),
+        ("列".into(), Data::Array(Vec::new())),
         ("主键".into(), Data::Array(Vec::new())),
         ("约束".into(), Data::Array(Vec::new())),
         ("索引".into(), Data::Array(Vec::new())),
@@ -2068,7 +2296,9 @@ mod tests {
         let mut resource = open_connection(&config).unwrap();
         assert_eq!(resource.server_flavor, expected_flavor);
         let table = format!("yanxu_driver_core_{}", std::process::id());
+        let parent_table = format!("yanxu_driver_parent_{}", std::process::id());
         let quoted = quote_identifier(&table, "TEST").unwrap();
+        let quoted_parent = quote_identifier(&parent_table, "TEST").unwrap();
         let _ = execute_sql(
             &mut resource,
             &format!("DROP TABLE IF EXISTS {quoted}"),
@@ -2076,10 +2306,34 @@ mod tests {
             None,
             None,
         );
+        let _ = execute_sql(
+            &mut resource,
+            &format!("DROP TABLE IF EXISTS {quoted_parent}"),
+            &[],
+            None,
+            None,
+        );
+        let parent_created = execute_sql(
+            &mut resource,
+            &format!(
+                "CREATE TABLE {quoted_parent} (id BIGINT PRIMARY KEY, code VARCHAR(32) NOT NULL, UNIQUE KEY uq_parent_code (code)) ENGINE=InnoDB"
+            ),
+            &[],
+            None,
+            None,
+        );
+        assert!(response_success(&parent_created));
+        assert!(response_success(&execute_sql(
+            &mut resource,
+            &format!("INSERT INTO {quoted_parent} (id, code) VALUES (?, ?)"),
+            &[Data::Integer(1), Data::String("parent".into())],
+            None,
+            None,
+        )));
         let created = execute_sql(
             &mut resource,
             &format!(
-                "CREATE TABLE {quoted} (id BIGINT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(64) NOT NULL, profile JSON NULL, amount DECIMAL(30, 4), created_at DATETIME(6))"
+                "CREATE TABLE {quoted} (id BIGINT PRIMARY KEY AUTO_INCREMENT, parent_id BIGINT NOT NULL, name VARCHAR(64) NOT NULL, score INT NOT NULL, profile JSON NULL, amount DECIMAL(30, 4), created_at DATETIME(6), CONSTRAINT fk_parent FOREIGN KEY (parent_id) REFERENCES {quoted_parent}(id) ON UPDATE CASCADE ON DELETE RESTRICT, CONSTRAINT ck_score CHECK (score >= 0), UNIQUE KEY uq_name_score (name, score), KEY idx_score_name (score, name)) ENGINE=InnoDB"
             ),
             &[],
             None,
@@ -2090,10 +2344,12 @@ mod tests {
         let inserted = execute_sql(
             &mut resource,
             &format!(
-                "INSERT INTO {quoted} (name, profile, amount, created_at) VALUES (?, ?, ?, ?)"
+                "INSERT INTO {quoted} (parent_id, name, score, profile, amount, created_at) VALUES (?, ?, ?, ?, ?, ?)"
             ),
             &[
+                Data::Integer(1),
                 Data::String("子衿'); DROP TABLE x; --".into()),
+                Data::Integer(10),
                 profile,
                 Data::String("12345678901234567890.1250".into()),
                 Data::String("2026-07-17 12:34:56.123456".into()),
@@ -2129,10 +2385,42 @@ mod tests {
             assert!(response_success(&selected));
             assert_eq!(response_rows(&selected).len(), 1);
         }
-        let structure = table_structure(&mut resource, "yanxu_test", &table);
+        let database = resource
+            .connection
+            .as_mut()
+            .unwrap()
+            .query_first::<String, _>("SELECT DATABASE()")
+            .unwrap()
+            .unwrap();
+        let structure = table_structure(&mut resource, &database, &table);
         assert_eq!(
             structure.as_map().and_then(|value| value.get("存在")),
             Some(&Data::Bool(true))
+        );
+        let structure = structure.as_map().unwrap();
+        assert!(
+            structure
+                .get("列")
+                .and_then(Data::as_array)
+                .is_some_and(|values| values.len() == 7)
+        );
+        assert!(
+            structure
+                .get("约束")
+                .and_then(Data::as_array)
+                .is_some_and(|values| values.len() >= 4)
+        );
+        assert!(
+            structure
+                .get("索引")
+                .and_then(Data::as_array)
+                .is_some_and(|values| values.len() >= 4)
+        );
+        assert!(
+            structure
+                .get("外键")
+                .and_then(Data::as_array)
+                .is_some_and(|values| values.len() == 1)
         );
         let timeout = query_sql(
             &mut resource,
@@ -2170,6 +2458,14 @@ mod tests {
             None,
         );
         assert!(response_success(&dropped));
+        let parent_dropped = execute_sql(
+            &mut resource,
+            &format!("DROP TABLE {quoted_parent}"),
+            &[],
+            None,
+            None,
+        );
+        assert!(response_success(&parent_dropped));
         config.clear();
     }
 
