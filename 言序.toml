@@ -31,5 +31,30 @@ ABI = 2
 
 [原生.macos.arm64]
 文件 = "dist/aarch64-apple-darwin/libyanxu_mysql_native.dylib"
-校验和 = "f1a71aa8f72495b4ddb326a88e1e022ae84ee80afcceb3017388a64c2dc33424"
-大小 = 5176320
+校验和 = "ac2ec6c19032c31e9d4fd4ed1d1d41f11e8c480d5c3cdb1c35202adac8228452"
+大小 = 5174832
+
+[原生.macos.x86_64]
+文件 = "dist/x86_64-apple-darwin/libyanxu_mysql_native.dylib"
+校验和 = "73d95c8fadef09a031009df260060d208f689c74127efabaec49884204517d29"
+大小 = 5558416
+
+[原生.linux.arm64]
+文件 = "dist/aarch64-unknown-linux-gnu/libyanxu_mysql_native.so"
+校验和 = "2321f1377d7b21c9ad572f27ab40452e367a7fcc9a2431e360ca68b6957662e4"
+大小 = 4444944
+
+[原生.linux.x86_64]
+文件 = "dist/x86_64-unknown-linux-gnu/libyanxu_mysql_native.so"
+校验和 = "052403fe73a025a0ef820acb603b7893475d9925c0302b3caa85e7b1b45f1e15"
+大小 = 5029768
+
+[原生.windows.arm64]
+文件 = "dist/aarch64-pc-windows-msvc/yanxu_mysql_native.dll"
+校验和 = "d79dd7eea73c6c6bb807d30bdf1663b9d4c9c38e568bbbb1713a17b565b8f0a5"
+大小 = 4081664
+
+[原生.windows.x86_64]
+文件 = "dist/x86_64-pc-windows-msvc/yanxu_mysql_native.dll"
+校验和 = "c55eed9231b3d37bd32ed78ee96fc89038ba1fe77602bfad0430ad47df7e6d69"
+大小 = 4789248
