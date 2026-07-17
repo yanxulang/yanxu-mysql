@@ -721,9 +721,13 @@ fn execute_sql(
     let normalized_sql = normalize_placeholders(sql);
     let next_transaction_state = transaction_state_after(sql, resource.transaction_active);
     let result = run_operation(resource, timeout, request_id, |connection| {
-        let statement = connection.prep(&normalized_sql)?;
-        let values = bound_parameters(&statement, parameters).map_err(NativeFailure::Code)?;
-        collect_result(connection.exec_iter(&statement, Params::Positional(values))?)
+        if parameters.is_empty() && uses_text_protocol(&normalized_sql) {
+            collect_result(connection.query_iter(&normalized_sql)?)
+        } else {
+            let statement = connection.prep(&normalized_sql)?;
+            let values = bound_parameters(&statement, parameters).map_err(NativeFailure::Code)?;
+            collect_result(connection.exec_iter(&statement, Params::Positional(values))?)
+        }
     });
     match result {
         Ok(output) => {
@@ -1994,6 +1998,28 @@ fn transaction_state_after(sql: &str, current: bool) -> bool {
     }
 }
 
+fn uses_text_protocol(sql: &str) -> bool {
+    if sql.contains('?') {
+        return false;
+    }
+    let normalized = sql
+        .trim()
+        .trim_end_matches(';')
+        .split_whitespace()
+        .map(str::to_ascii_uppercase)
+        .collect::<Vec<_>>();
+    matches!(
+        normalized.as_slice(),
+        [first, ..] if first == "BEGIN" || first == "COMMIT"
+    ) || matches!(
+        normalized.as_slice(),
+        [first, second, ..]
+            if (first == "START" && second == "TRANSACTION")
+                || (first == "ROLLBACK" && second == "TO")
+                || (first == "RELEASE" && second == "SAVEPOINT")
+    ) || matches!(normalized.as_slice(), [first, ..] if first == "ROLLBACK" || first == "SAVEPOINT")
+}
+
 fn safe_integer(value: i64) -> Data {
     if value.unsigned_abs() <= MAX_SAFE_INTEGER {
         Data::Integer(value)
@@ -2332,6 +2358,10 @@ mod tests {
         assert!(transaction_state_after("ROLLBACK TO SAVEPOINT `a`", true));
         assert!(!transaction_state_after("COMMIT", true));
         assert!(!transaction_state_after("SELECT 'BEGIN'", false));
+        assert!(uses_text_protocol("START TRANSACTION"));
+        assert!(uses_text_protocol("SAVEPOINT `sp_1`"));
+        assert!(!uses_text_protocol("SELECT 1"));
+        assert!(!uses_text_protocol("START TRANSACTION ?"));
     }
 
     #[test]
