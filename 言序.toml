@@ -1,7 +1,7 @@
 [包]
 格式 = 2
 名称 = "言库海豚"
-版本 = "0.1.0"
+版本 = "1.0.0"
 言序 = ">=1.1.12"
 入口 = "src/言库海豚.yx"
 说明 = "言序 MySQL 与 MariaDB 数据库驱动"
@@ -13,15 +13,48 @@
 
 [权限]
 文件 = []
-网络 = []
+网络 = ["*"]
 TCP监听 = []
 UDP绑定 = []
 环境 = []
 进程 = false
-原生扩展 = false
+原生扩展 = true
 
 [导出]
 默认 = "src/言库海豚.yx"
 
 [构建]
 目标 = "字节码"
+
+[原生]
+ABI = 2
+
+[原生.macos.arm64]
+文件 = "dist/aarch64-apple-darwin/libyanxu_mysql_native.dylib"
+校验和 = "fe951d3644553a72f0385a031e9bd823f7d27c39e3601405817996a924c7fd2b"
+大小 = 5198384
+
+[原生.macos.x86_64]
+文件 = "dist/x86_64-apple-darwin/libyanxu_mysql_native.dylib"
+校验和 = "f8a6daa42cd630c56a736a21c03751f479d2df266eeea16fd84c3b41eda3453e"
+大小 = 5598592
+
+[原生.linux.arm64]
+文件 = "dist/aarch64-unknown-linux-gnu/libyanxu_mysql_native.so"
+校验和 = "9f12f3797b5cbb51a55ac0ad260fb1393999e0119512b7a3892bd97bae323c3d"
+大小 = 4468992
+
+[原生.linux.x86_64]
+文件 = "dist/x86_64-unknown-linux-gnu/libyanxu_mysql_native.so"
+校验和 = "7c2ff2e4274bf59928f4550a9ec541dc18f274092185d33f67f0539eef2c623d"
+大小 = 5060120
+
+[原生.windows.arm64]
+文件 = "dist/aarch64-pc-windows-msvc/yanxu_mysql_native.dll"
+校验和 = "9d15e5e020a730915d7e68cd145965dcc63a7e903280da10849e39daa68b771f"
+大小 = 4111872
+
+[原生.windows.x86_64]
+文件 = "dist/x86_64-pc-windows-msvc/yanxu_mysql_native.dll"
+校验和 = "1e6638090709e614c30f4bfcca293d3ea7f8f0ed5ee59f37e30f0bd5ee562666"
+大小 = 4823552

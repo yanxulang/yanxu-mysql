@@ -1,0 +1,273 @@
+引「包:言库海豚」为 海豚；
+
+引「包:言库」为 言库；
+
+引「标准:测试」为 测试；
+
+引「标准:文字」为 文字；
+
+引「标准:环境」为 环境；
+
+定 参数列：列<文> 为 环境.参数（）；
+
+若 （（长度（参数列） 小于 2） 或 （长度（参数列） 大于 3）） 则
+    抛 「YANHAITUN_INTEGRATION_ARGUMENT：须传入连接地址、预期服务种类和可选根证书路径」；
+终
+
+令 TLS模式：文 为 「禁用」；
+
+令 连接选项：典 为 {「连接超时毫秒」：5000，「读取超时毫秒」：5000，「写入超时毫秒」：5000}；
+
+若 （长度（参数列） 等于 3） 则
+    置 TLS模式 为 「验证完整」；
+    置 连接选项【「根证书路径」】 为 参数列【2】；
+终
+
+定 连接配置：典 为 {「地址」：参数列【0】，「TLS」：TLS模式，「选项」：连接选项}；
+
+定 数据库 为 海豚.打开配置（连接配置）；
+
+测试.断言（数据库.健康（），「MySQL/MariaDB 连接应通过探活」）；
+
+测试.相等（数据库.信息（）【「服务种类」】，参数列【1】）；
+
+测试.相等（数据库.信息（）【「字符集」】，「utf8mb4」）；
+
+测试.相等（数据库.信息（）【「时区」】，「+00:00」）；
+
+测试.相等（数据库.信息（）【「TLS模式」】，TLS模式）；
+
+测试.相等（数据库.信息（）【「TLS已加密」】，（TLS模式 等于 「验证完整」））；
+
+若 （TLS模式 等于 「验证完整」） 则
+    测试.断言（（长度（数据库.信息（）【「TLS密码套件」】） 大于 0），「TLS 消费者必须报告实际密码套件」）；
+    测试.断言（（长度（数据库.信息（）【「TLS版本」】） 大于 0），「TLS 消费者必须报告实际协议版本」）；
+终
+
+数据库.执行（「DROP TABLE IF EXISTS yanxu_driver_migration_target」，【】）；
+
+数据库.执行（「DROP TABLE IF EXISTS yanxu_driver_migrations」，【】）；
+
+定 锁名称：文 为 「yanxu-mysql:884252731144321」；
+
+测试.相等（数据库.查询（「SELECT GET_LOCK(%s, 0) AS acquired」，【锁名称】）.标量（），1）；
+
+定 锁同伴 为 数据库.重开（）；
+
+测试.相等（锁同伴.查询（「SELECT GET_LOCK(%s, 0) AS acquired」，【锁名称】）.标量（），0）；
+
+测试.相等（数据库.查询（「SELECT RELEASE_LOCK(%s) AS released」，【锁名称】）.标量（），1）；
+
+测试.相等（锁同伴.查询（「SELECT GET_LOCK(%s, 0) AS acquired」，【锁名称】）.标量（），1）；
+
+测试.相等（锁同伴.查询（「SELECT RELEASE_LOCK(%s) AS released」，【锁名称】）.标量（），1）；
+
+锁同伴.关闭（）；
+
+定 迁移甲 为 海豚.迁移（1，「创建迁移目标」，「CREATE TABLE yanxu_driver_migration_target(id BIGINT PRIMARY KEY) ENGINE=InnoDB」，「DROP TABLE yanxu_driver_migration_target」）；
+
+定 迁移乙 为 海豚.迁移（2，「增加迁移姓名」，「ALTER TABLE yanxu_driver_migration_target ADD COLUMN name VARCHAR(64)」，「ALTER TABLE yanxu_driver_migration_target DROP COLUMN name」）；
+
+定 各迁移：列 为 【迁移甲，迁移乙】；
+
+定 当前数据库：文 为 数据库.信息（）【「当前数据库」】；
+
+定 迁移器 为 海豚.迁移器（数据库，当前数据库，「yanxu_driver_migrations」，海豚.默认迁移锁编号）；
+
+测试.相等（长度（迁移器.干运行升级（各迁移）），2）；
+
+测试.相等（长度（迁移器.升级（各迁移）），2）；
+
+测试.相等（迁移器.检查（各迁移）【「已应用数」】，2）；
+
+测试.相等（长度（数据库.当前表结构（「yanxu_driver_migration_target」）【「列」】），2）；
+
+测试.相等（长度（迁移器.升级（各迁移）），0）；
+
+测试.相等（数据库.查询（「SELECT IS_FREE_LOCK(%s) AS is_free」，【锁名称】）.标量（），1）；
+
+令 漂移错误：文 为 「」；
+
+试 则
+    迁移器.检查（【海豚.迁移（1，「创建迁移目标」，「CREATE TABLE yanxu_driver_migration_target(id BIGINT PRIMARY KEY, changed VARCHAR(64))」，「DROP TABLE yanxu_driver_migration_target」），迁移乙】）；
+救 所误 则
+    置 漂移错误 为 所误.消息；
+终
+
+测试.断言（文字.始于（漂移错误，「YANHAITUN_MIGRATION_CHECKSUM」），「已应用迁移漂移必须被拒绝」）；
+
+测试.相等（长度（迁移器.干运行回退（各迁移，1）），1）；
+
+测试.相等（长度（迁移器.回退（各迁移，1）），1）；
+
+测试.相等（长度（数据库.当前表结构（「yanxu_driver_migration_target」）【「列」】），1）；
+
+测试.相等（长度（迁移器.升级（各迁移）），1）；
+
+测试.相等（长度（迁移器.干运行回退到（各迁移，0）），2）；
+
+测试.相等（长度（迁移器.回退到（各迁移，0）），2）；
+
+测试.断言（非 数据库.当前表结构（「yanxu_driver_migration_target」）【「存在」】，「回退到版本 0 必须删除迁移目标」）；
+
+测试.相等（长度（迁移器.已应用（）），0）；
+
+令 失败详情：典 为 {}；
+
+试 则
+    迁移器.升级（【迁移甲，海豚.迁移（2，「故意失败」，「ALTER TABLE yanxu_missing_migration_table ADD COLUMN value VARCHAR(64)」，「」）】）；
+救 所误 则
+    置 失败详情 为 言库.错误详情（所误）；
+终
+
+测试.相等（失败详情【「代码」】，「YANKU_TABLE_NOT_FOUND」）；
+
+测试.断言（数据库.当前表结构（「yanxu_driver_migration_target」）【「存在」】，「MySQL DDL 隐式提交后已完成迁移前缀必须如实保留」）；
+
+测试.相等（长度（迁移器.已应用（）），1）；
+
+测试.相等（数据库.查询（「SELECT IS_FREE_LOCK(%s) AS is_free」，【锁名称】）.标量（），1）；
+
+测试.相等（长度（迁移器.回退到（【迁移甲】，0）），1）；
+
+数据库.执行（「DROP TABLE yanxu_driver_migrations」，【】）；
+
+数据库.执行（「CREATE TABLE yanxu_driver_migration_target(id BIGINT PRIMARY KEY) ENGINE=InnoDB」，【】）；
+
+数据库.执行（「CREATE TABLE yanxu_driver_migrations(version BIGINT PRIMARY KEY, name VARCHAR(256) NOT NULL, applied_at BIGINT NOT NULL) ENGINE=InnoDB」，【】）；
+
+数据库.执行（「INSERT INTO yanxu_driver_migrations(version, name, applied_at) VALUES(%s, %s, %s)」，【2，「增加迁移姓名」，1】）；
+
+令 旧前缀错误：文 为 「」；
+
+试 则
+    迁移器.采用旧校验和（各迁移）；
+救 所误 则
+    置 旧前缀错误 为 所误.消息；
+终
+
+测试.断言（文字.始于（旧前缀错误，「YANHAITUN_MIGRATION_HISTORY」），「旧登记采用前必须验证严格历史前缀」）；
+
+测试.相等（数据库.查询（「SELECT IS_FREE_LOCK(%s) AS is_free」，【锁名称】）.标量（），1）；
+
+数据库.执行（「DELETE FROM yanxu_driver_migrations」，【】）；
+
+数据库.执行（「INSERT INTO yanxu_driver_migrations(version, name, applied_at) VALUES(%s, %s, %s)」，【1，「创建迁移目标」，1】）；
+
+令 旧迁移错误：文 为 「」；
+
+试 则
+    迁移器.检查（【迁移甲】）；
+救 所误 则
+    置 旧迁移错误 为 所误.消息；
+终
+
+测试.断言（文字.始于（旧迁移错误，「YANHAITUN_MIGRATION_LEGACY」），「旧登记必须显式采用校验和」）；
+
+测试.相等（迁移器.采用旧校验和（【迁移甲】），1）；
+
+测试.相等（迁移器.检查（【迁移甲】）【「已应用数」】，1）；
+
+测试.相等（长度（迁移器.回退到（【迁移甲】，0）），1）；
+
+数据库.执行（「DROP TABLE yanxu_driver_migrations」，【】）；
+
+数据库.执行（「DROP TABLE IF EXISTS yanxu_driver_public」，【】）；
+
+数据库.执行（「CREATE TABLE yanxu_driver_public(id BIGINT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(64) NOT NULL UNIQUE, profile JSON NOT NULL, score INT NOT NULL CHECK (score >= 0), created_at DATETIME(6) NOT NULL) ENGINE=InnoDB」，【】）；
+
+定 插入 为 数据库.预编译（「INSERT INTO yanxu_driver_public(name, profile, score, created_at) VALUES(%s, %s, %s, %s)」）；
+
+测试.相等（插入.参数数（），4）；
+
+插入.执行（【「子衿」，{「等级」：10，「标签」：【「稳定」，「数据库」】}，10，「2026-07-17 12:34:56.123456」】）；
+
+插入.绑定（【「蒹葭」，{「等级」：20，「标签」：【「事务」】}，20，「2026-07-17 12:34:57.123456」】）.执行（）；
+
+插入.关闭（）；
+
+令 唯一错误：典 为 {}；
+
+试 则
+    数据库.执行（「INSERT INTO yanxu_driver_public(name, profile, score, created_at) VALUES(%s, %s, %s, %s)」，【「子衿」，{}，1，「2026-07-17 00:00:00」】）；
+救 所误 则
+    置 唯一错误 为 言库.错误详情（所误）；
+终
+
+测试.相等（唯一错误【「代码」】，「YANKU_UNIQUE」）；
+
+定 等级条件 为 数据库.言据路径（「profile」，【「等级」】）.等值（10）；
+
+测试.相等（数据库.查询（（「SELECT count(*) AS count FROM yanxu_driver_public WHERE 」 加 等级条件.SQL），等级条件.参数（））.标量（），1）；
+
+定 标签条件 为 数据库.言据路径（「profile」，【「标签」】）.列包含（【「数据库」】）；
+
+测试.相等（数据库.查询（（「SELECT count(*) AS count FROM yanxu_driver_public WHERE 」 加 标签条件.SQL），标签条件.参数（））.标量（），1）；
+
+定 往返资料：典 为 数据库.查询（「SELECT profile FROM yanxu_driver_public WHERE name = %s」，【「子衿」】）.首行（）【「profile」】；
+
+测试.相等（往返资料【「等级」】，10）；
+
+定 往返标签：列 为 往返资料【「标签」】；
+
+测试.相等（长度（往返标签），2）；
+
+测试.相等（往返标签【0】，「稳定」）；
+
+测试.相等（往返标签【1】，「数据库」）；
+
+定 结构：典 为 数据库.当前表结构（「yanxu_driver_public」）；
+
+测试.断言（结构【「存在」】，「结构反射应找到集成表」）；
+
+测试.相等（长度（结构【「列」】），5）；
+
+测试.相等（结构【「主键」】【0】，「id」）；
+
+法 托管写入（事务） 则
+    事务.执行（「INSERT INTO yanxu_driver_public(name, profile, score, created_at) VALUES(%s, %s, %s, %s)」，【「青青」，{「等级」：30}，30，「2026-07-17 00:00:00」】）；
+    定 保存点 为 事务.保存点（）；
+    保存点.执行（「INSERT INTO yanxu_driver_public(name, profile, score, created_at) VALUES(%s, %s, %s, %s)」，【「回滚项」，{「等级」：40}，40，「2026-07-17 00:00:00」】）；
+    保存点.回滚（）；
+    归 「已写入」；
+终
+
+测试.相等（数据库.事务（托管写入），「已写入」）；
+
+测试.相等（数据库.查询（「SELECT count(*) AS count FROM yanxu_driver_public WHERE name IN (%s, %s)」，【「青青」，「回滚项」】）.标量（），1）；
+
+令 超时详情：典 为 {}；
+
+试 则
+    数据库.查询带选项（「SELECT SLEEP(0.2) AS slept」，【】，言库.执行选项（）.超时（20））；
+救 所误 则
+    置 超时详情 为 言库.错误详情（所误）；
+终
+
+测试.相等（超时详情【「代码」】，「YANKU_TIMEOUT」）；
+
+测试.相等（数据库.查询（「SELECT 1 AS value」，【】）.标量（），1）；
+
+定 池配置 为 言库.连接池配置（）.最小（1）.最大（2）.取得超时（1000）.健康间隔（0）；
+
+定 连接池 为 海豚.创建连接池（连接配置，池配置）；
+
+定 租约 为 连接池.取得（）；
+
+测试.相等（租约.查询（「SELECT 2 AS value」，【】）.标量（），2）；
+
+租约.释放（）；
+
+测试.相等（连接池.状态（）【「总连接」】，1）；
+
+连接池.关闭平缓（1000）；
+
+定 标准连接 为 海豚.驱动（）.连接（连接配置）；
+
+测试.相等（标准连接.查询（「SELECT 3 AS value」，【】）.标量（），3）；
+
+标准连接.关闭（）；
+
+数据库.执行（「DROP TABLE yanxu_driver_public」，【】）；
+
+数据库.关闭（）；

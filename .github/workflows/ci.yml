@@ -1,0 +1,544 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: MySQL 8.4、MariaDB 11.8 与稳定版质量门禁
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+          MYSQL_ROOT_HOST: "%"
+          MYSQL_DATABASE: yanxu_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot --silent"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+      mariadb:
+        image: mariadb:11.8
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "1"
+          MARIADB_ROOT_HOST: "%"
+          MARIADB_DATABASE: yanxu_test
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          repository: YanXuLang/yanxu
+          path: .yanxu/toolchain
+          ref: v1.1.12
+      - name: 为 MySQL 与 MariaDB 配置真实 TLS
+        shell: bash
+        env:
+          MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+          MARIADB_CONTAINER: ${{ job.services.mariadb.id }}
+        run: |
+          set -euo pipefail
+
+          make_server_certificate() {
+            local directory="$1"
+            local label="$2"
+            mkdir -p "$directory"
+            openssl genrsa -out "$directory/ca.key" 2048
+            openssl req -x509 -new -sha256 -days 1 \
+              -key "$directory/ca.key" -subj "/CN=YanXu $label Test CA" \
+              -out "$directory/ca.crt"
+            openssl genrsa -out "$directory/server.key" 2048
+            openssl req -new -key "$directory/server.key" -subj '/CN=127.0.0.1' \
+              -addext 'subjectAltName=IP:127.0.0.1' \
+              -out "$directory/server.csr"
+            openssl x509 -req -sha256 -days 1 \
+              -in "$directory/server.csr" \
+              -CA "$directory/ca.crt" -CAkey "$directory/ca.key" \
+              -CAcreateserial \
+              -extfile <(printf 'subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n') \
+              -out "$directory/server.crt"
+            chmod 600 "$directory/server.key"
+            printf '%s\n' \
+              '[mysqld]' \
+              'ssl_ca=/var/lib/mysql/yanxu-tls/ca.crt' \
+              'ssl_cert=/var/lib/mysql/yanxu-tls/server.crt' \
+              'ssl_key=/var/lib/mysql/yanxu-tls/server.key' \
+              'tls_version=TLSv1.2,TLSv1.3' \
+              >"$directory/99-yanxu-tls.cnf"
+          }
+
+          install_server_certificate() {
+            local container="$1"
+            local directory="$2"
+            docker exec "$container" mkdir -p /var/lib/mysql/yanxu-tls
+            docker cp "$directory/ca.crt" "$container:/var/lib/mysql/yanxu-tls/ca.crt"
+            docker cp "$directory/server.crt" "$container:/var/lib/mysql/yanxu-tls/server.crt"
+            docker cp "$directory/server.key" "$container:/var/lib/mysql/yanxu-tls/server.key"
+            docker exec "$container" chown -R mysql:mysql /var/lib/mysql/yanxu-tls
+            docker exec "$container" chmod 600 /var/lib/mysql/yanxu-tls/server.key
+            docker cp "$directory/99-yanxu-tls.cnf" \
+              "$container:/etc/mysql/conf.d/99-yanxu-tls.cnf"
+          }
+
+          wait_for_mysql() {
+            local container="$1"
+            local ready=0
+            for _ in $(seq 1 60); do
+              if docker exec "$container" mysqladmin ping \
+                -h 127.0.0.1 -uroot --silent >/dev/null 2>&1; then
+                ready=1
+                break
+              fi
+              sleep 1
+            done
+            test "$ready" -eq 1
+          }
+
+          wait_for_mariadb() {
+            local container="$1"
+            local ready=0
+            for _ in $(seq 1 60); do
+              if docker exec "$container" healthcheck.sh \
+                --connect --innodb_initialized >/dev/null 2>&1; then
+                ready=1
+                break
+              fi
+              sleep 1
+            done
+            test "$ready" -eq 1
+          }
+
+          mysql_tls="$RUNNER_TEMP/mysql-tls"
+          mariadb_tls="$RUNNER_TEMP/mariadb-tls"
+          make_server_certificate "$mysql_tls" MySQL
+          make_server_certificate "$mariadb_tls" MariaDB
+          openssl genrsa -out "$RUNNER_TEMP/bad-ca.key" 2048
+          openssl req -x509 -new -sha256 -days 1 \
+            -key "$RUNNER_TEMP/bad-ca.key" -subj '/CN=YanXu Untrusted Test CA' \
+            -out "$RUNNER_TEMP/bad-ca.crt"
+          printf '127.0.0.1 bad-host.yanxu.test\n' | \
+            sudo tee -a /etc/hosts >/dev/null
+
+          install_server_certificate "$MYSQL_CONTAINER" "$mysql_tls"
+          install_server_certificate "$MARIADB_CONTAINER" "$mariadb_tls"
+          docker restart "$MYSQL_CONTAINER" "$MARIADB_CONTAINER"
+          wait_for_mysql "$MYSQL_CONTAINER"
+          wait_for_mariadb "$MARIADB_CONTAINER"
+
+          mysql_cipher="$(docker exec "$MYSQL_CONTAINER" mysql \
+            --ssl-mode=REQUIRED -h 127.0.0.1 -uroot -NBe \
+            "SHOW STATUS LIKE 'Ssl_cipher'" | awk 'NR == 1 {print $2}')"
+          mariadb_cipher="$(docker exec "$MARIADB_CONTAINER" mariadb \
+            --ssl -h 127.0.0.1 -uroot -NBe \
+            "SHOW STATUS LIKE 'Ssl_cipher'" | awk 'NR == 1 {print $2}')"
+          test -n "$mysql_cipher"
+          test -n "$mariadb_cipher"
+      - name: Rust 格式、严格静态检查与两种真实服务测试
+        shell: bash
+        run: |
+          set -euo pipefail
+          export YANXU_MYSQL_TEST_URL='mysql://root@127.0.0.1:3306/yanxu_test'
+          export YANXU_MARIADB_TEST_URL='mysql://root@127.0.0.1:3307/yanxu_test'
+          export YANXU_MYSQL_TLS_TEST_URL='mysql://root@127.0.0.1:3306/yanxu_test'
+          export YANXU_MYSQL_TLS_BAD_HOST_URL='mysql://root@bad-host.yanxu.test:3306/yanxu_test'
+          export YANXU_MYSQL_TLS_ROOT_PATH="$RUNNER_TEMP/mysql-tls/ca.crt"
+          export YANXU_MYSQL_TLS_BAD_ROOT_PATH="$RUNNER_TEMP/bad-ca.crt"
+          export YANXU_MARIADB_TLS_TEST_URL='mysql://root@127.0.0.1:3307/yanxu_test'
+          export YANXU_MARIADB_TLS_BAD_HOST_URL='mysql://root@bad-host.yanxu.test:3307/yanxu_test'
+          export YANXU_MARIADB_TLS_ROOT_PATH="$RUNNER_TEMP/mariadb-tls/ca.crt"
+          export YANXU_MARIADB_TLS_BAD_ROOT_PATH="$RUNNER_TEMP/bad-ca.crt"
+          cargo --config .cargo/config.toml fmt --manifest-path Cargo.toml --all -- --check
+          cargo --config .cargo/config.toml clippy \
+            --locked --manifest-path Cargo.toml --workspace --all-targets -- -D warnings
+          cargo --config .cargo/config.toml test \
+            --locked --manifest-path Cargo.toml --workspace
+      - name: 构建言序 1.1.12
+        run: cargo build --manifest-path .yanxu/toolchain/Cargo.toml --locked --release --bin yanxu
+      - name: 清单、权限、制品与文档结构
+        shell: sh
+        run: |
+          set -eu
+          yanxu="$GITHUB_WORKSPACE/.yanxu/toolchain/target/release/yanxu"
+          "$yanxu" 包 .
+          python3 scripts/verify_artifacts.py . "$yanxu"
+          for file in README.md LICENSE CHANGELOG.md COMPATIBILITY.md SECURITY.md CONTRIBUTING.md docs/API.md docs/GUIDE.md docs/ARCHITECTURE.md docs/MIGRATION.md docs/PERFORMANCE.md docs/SECURITY_MODEL.md docs/RELEASE_NOTES_1.0.0.md; do test -s "$file"; done
+          test "$(find dist -type f | wc -l)" -eq 6
+          test "$(find tests -type f -name '*.yx' | wc -l)" -eq 3
+          test "$(find examples -type f -name '*.yx' | wc -l)" -eq 1
+          test "$(find benchmarks -type f -name '*.yx' | wc -l)" -eq 1
+          test "$(find integration -type f -name '主.yx' | wc -l)" -eq 2
+          grep -F '言序 = ">=1.1.12"' 言序.toml
+          grep -F '修订 = "v1.0.0"' 言序.toml
+          grep -F '版 = "^1.0"' 言序.toml
+          grep -F '许可 = "MIT"' 言序.toml
+          grep -F '文件 = []' 言序.toml
+          grep -F '网络 = ["*"]' 言序.toml
+          grep -F 'TCP监听 = []' 言序.toml
+          grep -F 'UDP绑定 = []' 言序.toml
+          grep -F '环境 = []' 言序.toml
+          grep -F '进程 = false' 言序.toml
+          grep -F '原生扩展 = true' 言序.toml
+      - name: 锁文件、格式、静态检查、规格与文档覆盖
+        shell: sh
+        run: |
+          set -eu
+          yanxu="$GITHUB_WORKSPACE/.yanxu/toolchain/target/release/yanxu"
+          export YANXU_CACHE="$RUNNER_TEMP/yanxu-cache"
+          "$yanxu" 包 更新 .
+          "$yanxu" 包 锁 --离线 .
+          for consumer in examples benchmarks integration/原生加载 integration/真实MySQL; do
+            "$yanxu" 包 更新 "$consumer"
+            "$yanxu" 包 锁 --离线 "$consumer"
+          done
+          find src tests examples benchmarks integration -type f -name '*.yx' -print | while IFS= read -r file; do
+            "$yanxu" 格 "$file" | cmp - "$file"
+            "$yanxu" 查 "$file"
+          done
+          for file in tests/*.yx; do "$yanxu" 字节 "$GITHUB_WORKSPACE/$file"; done
+          "$yanxu" 文 --json src/言库海豚.yx "$RUNNER_TEMP/api.json"
+          ruby scripts/verify_docs.rb "$RUNNER_TEMP/api.json" .
+          npx --yes markdownlint-cli2@0.23.1 \
+            --config .markdownlint.json '*.md' 'docs/*.md'
+          unexpected="$(git diff --name-only -- . ':(exclude)言序.lock' ':(exclude,glob)**/言序.lock')"
+          test -z "$unexpected"
+      - name: MySQL 与 MariaDB 明文、TLS 源码及 Release YXB
+        shell: bash
+        env:
+          MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+          MARIADB_CONTAINER: ${{ job.services.mariadb.id }}
+        run: |
+          set -euo pipefail
+          yanxu="$GITHUB_WORKSPACE/.yanxu/toolchain/target/release/yanxu"
+          export YANXU_CACHE="$RUNNER_TEMP/yanxu-cache"
+          mysql_plain='mysql://root@127.0.0.1:3306/yanxu_test'
+          mysql_tls='mysql://root@127.0.0.1:3306/yanxu_test'
+          mariadb_plain='mysql://root@127.0.0.1:3307/yanxu_test'
+          mariadb_tls='mysql://root@127.0.0.1:3307/yanxu_test'
+          mysql_root="$RUNNER_TEMP/mysql-tls/ca.crt"
+          mariadb_root="$RUNNER_TEMP/mariadb-tls/ca.crt"
+
+          "$yanxu" 行 integration/真实MySQL -- "$mysql_plain" MySQL
+          "$yanxu" 行 integration/真实MySQL -- "$mysql_tls" MySQL "$mysql_root"
+          "$yanxu" 行 integration/真实MySQL -- "$mariadb_plain" MariaDB
+          "$yanxu" 行 integration/真实MySQL -- "$mariadb_tls" MariaDB "$mariadb_root"
+          "$yanxu" 行 examples -- "$mysql_plain"
+          "$yanxu" 行 examples -- "$mysql_tls" "$mysql_root"
+          "$yanxu" 行 examples -- "$mariadb_plain"
+          "$yanxu" 行 examples -- "$mariadb_tls" "$mariadb_root"
+          "$yanxu" 行 benchmarks -- "$mysql_plain" 5
+          "$yanxu" 行 benchmarks -- "$mysql_tls" 5 "$mysql_root"
+          "$yanxu" 行 benchmarks -- "$mariadb_plain" 5
+          "$yanxu" 行 benchmarks -- "$mariadb_tls" 5 "$mariadb_root"
+
+          "$yanxu" 编 integration/真实MySQL --release -o "$RUNNER_TEMP/real-mysql.yxb"
+          "$yanxu" 编 examples --release -o "$RUNNER_TEMP/example.yxb"
+          "$yanxu" 编 benchmarks --release -o "$RUNNER_TEMP/benchmark.yxb"
+          test -s "$RUNNER_TEMP/real-mysql.yxb"
+          test -s "$RUNNER_TEMP/example.yxb"
+          test -s "$RUNNER_TEMP/benchmark.yxb"
+
+          "$yanxu" 行 "$RUNNER_TEMP/real-mysql.yxb" -- "$mysql_plain" MySQL
+          "$yanxu" 行 "$RUNNER_TEMP/real-mysql.yxb" -- "$mysql_tls" MySQL "$mysql_root"
+          "$yanxu" 行 "$RUNNER_TEMP/real-mysql.yxb" -- "$mariadb_plain" MariaDB
+          "$yanxu" 行 "$RUNNER_TEMP/real-mysql.yxb" -- "$mariadb_tls" MariaDB "$mariadb_root"
+          "$yanxu" 行 "$RUNNER_TEMP/example.yxb" -- "$mysql_plain"
+          "$yanxu" 行 "$RUNNER_TEMP/example.yxb" -- "$mysql_tls" "$mysql_root"
+          "$yanxu" 行 "$RUNNER_TEMP/example.yxb" -- "$mariadb_plain"
+          "$yanxu" 行 "$RUNNER_TEMP/example.yxb" -- "$mariadb_tls" "$mariadb_root"
+          "$yanxu" 行 "$RUNNER_TEMP/benchmark.yxb" -- "$mysql_plain" 5
+          "$yanxu" 行 "$RUNNER_TEMP/benchmark.yxb" -- "$mysql_tls" 5 "$mysql_root"
+          "$yanxu" 行 "$RUNNER_TEMP/benchmark.yxb" -- "$mariadb_plain" 5
+          "$yanxu" 行 "$RUNNER_TEMP/benchmark.yxb" -- "$mariadb_tls" 5 "$mariadb_root"
+
+          mysql_objects="$(docker exec "$MYSQL_CONTAINER" mysql -NBe \
+            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND (table_name LIKE 'yanxu_driver_%' OR table_name = 'yanxu_example_users')" \
+            yanxu_test)"
+          mariadb_objects="$(docker exec "$MARIADB_CONTAINER" mariadb -NBe \
+            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND (table_name LIKE 'yanxu_driver_%' OR table_name = 'yanxu_example_users')" \
+            yanxu_test)"
+          test "$mysql_objects" -eq 0
+          test "$mariadb_objects" -eq 0
+          test "$(docker exec "$MYSQL_CONTAINER" mysql -NBe \
+            "SELECT IS_FREE_LOCK('yanxu-mysql:884252731144321')")" -eq 1
+          test "$(docker exec "$MARIADB_CONTAINER" mariadb -NBe \
+            "SELECT IS_FREE_LOCK('yanxu-mysql:884252731144321')")" -eq 1
+          unexpected="$(git diff --name-only -- . ':(exclude)言序.lock' ':(exclude,glob)**/言序.lock')"
+          test -z "$unexpected"
+          test -z "$(git ls-files --others --exclude-standard)"
+
+  mysql-compat:
+    name: MySQL ${{ matrix.mysql }} 真实生命周期
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mysql: ['8.0', '8.4']
+    services:
+      mysql:
+        image: mysql:${{ matrix.mysql }}
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+          MYSQL_ROOT_HOST: "%"
+          MYSQL_DATABASE: yanxu_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot --silent"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: 运行真实 MySQL 生命周期测试
+        env:
+          YANXU_MYSQL_TEST_URL: mysql://root@127.0.0.1:3306/yanxu_test
+        run: >-
+          cargo --config .cargo/config.toml test --locked
+          --manifest-path Cargo.toml --workspace
+          real_mysql_lifecycle_when_configured
+
+  mariadb-compat:
+    name: MariaDB ${{ matrix.mariadb }} 真实生命周期
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mariadb: ['10.11', '11.8']
+    services:
+      mariadb:
+        image: mariadb:${{ matrix.mariadb }}
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "1"
+          MARIADB_ROOT_HOST: "%"
+          MARIADB_DATABASE: yanxu_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: 运行真实 MariaDB 生命周期测试
+        env:
+          YANXU_MARIADB_TEST_URL: mysql://root@127.0.0.1:3306/yanxu_test
+        run: >-
+          cargo --config .cargo/config.toml test --locked
+          --manifest-path Cargo.toml --workspace
+          real_mariadb_lifecycle_when_configured
+
+  native-runtime:
+    name: 原生加载 · ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          repository: YanXuLang/yanxu
+          path: .yanxu/runtime
+          ref: v1.1.12
+      - name: 构建言序工具链与原生单元测试
+        run: |
+          cargo build --manifest-path .yanxu/runtime/Cargo.toml --locked --release --bin yanxu
+          cargo --config .cargo/config.toml test --locked --manifest-path Cargo.toml --workspace -- --skip real_mysql_lifecycle_when_configured --skip real_mariadb_lifecycle_when_configured --skip real_mysql_tls_when_configured --skip real_mariadb_tls_when_configured
+      - name: 当前平台源码与 Release YXB 原生加载
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            yanxu="$GITHUB_WORKSPACE/.yanxu/runtime/target/release/yanxu.exe"
+            YANXU_CACHE="$(cygpath -w "$RUNNER_TEMP/yanxu-cache")"
+            export YANXU_CACHE
+          else
+            yanxu="$GITHUB_WORKSPACE/.yanxu/runtime/target/release/yanxu"
+            export YANXU_CACHE="$RUNNER_TEMP/yanxu-cache"
+          fi
+          "$yanxu" 版本 --json
+          "$yanxu" 包 更新 .
+          "$yanxu" 包 锁 --离线 .
+          "$yanxu" 包 更新 integration/原生加载
+          "$yanxu" 包 锁 --离线 integration/原生加载
+          "$yanxu" 行 integration/原生加载
+          "$yanxu" 编 integration/原生加载 --release -o "$RUNNER_TEMP/native-smoke.yxb"
+          test -s "$RUNNER_TEMP/native-smoke.yxb"
+          "$yanxu" 行 "$RUNNER_TEMP/native-smoke.yxb"
+          unexpected="$(git diff --name-only -- . ':(exclude)言序.lock' ':(exclude,glob)**/言序.lock')"
+          test -z "$unexpected"
+          test -z "$(git ls-files --others --exclude-standard)"
+
+  cross-build:
+    name: 原生制品 · ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            architecture: x86-64
+            machine: Advanced Micro Devices X86-64
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            architecture: ARM aarch64
+            machine: AArch64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            architecture: x86_64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            architecture: arm64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: IMAGE_FILE_MACHINE_AMD64
+          - os: windows-latest
+            target: aarch64-pc-windows-msvc
+            machine: IMAGE_FILE_MACHINE_ARM64
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - name: 安装 Rust 目标
+        run: rustup target add ${{ matrix.target }}
+      - name: 安装 Linux glibc 2.17 交叉构建工具
+        if: contains(matrix.target, 'linux-gnu')
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo install cargo-zigbuild --locked --version 0.23.0
+          python3 -m pip install --disable-pip-version-check ziglang==0.16.0
+          mkdir -p "$RUNNER_TEMP/zig-bin"
+          printf '%s\n' '#!/usr/bin/env bash' 'exec python3 -m ziglang "$@"' \
+            >"$RUNNER_TEMP/zig-bin/zig"
+          chmod +x "$RUNNER_TEMP/zig-bin/zig"
+          echo "$RUNNER_TEMP/zig-bin" >>"$GITHUB_PATH"
+      - name: 构建 Linux glibc 2.17
+        if: contains(matrix.target, 'linux-gnu')
+        run: >-
+          cargo --config .cargo/config.toml zigbuild --locked --release
+          --target ${{ matrix.target }}.2.17
+      - name: 构建 macOS
+        if: contains(matrix.target, 'apple-darwin')
+        run: >-
+          cargo --config .cargo/config.toml build --locked --release
+          --target ${{ matrix.target }}
+      - name: 构建 Windows
+        if: contains(matrix.target, 'windows-msvc')
+        run: >-
+          cargo --config .cargo/config.toml build --locked --release
+          --target ${{ matrix.target }}
+      - name: 验证 Linux 构建、发布制品与 glibc 边界
+        if: contains(matrix.target, 'linux-gnu')
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifact="target/${{ matrix.target }}/release/libyanxu_mysql_native.so"
+          published="dist/${{ matrix.target }}/libyanxu_mysql_native.so"
+          for candidate in "$artifact" "$published"; do
+            file "$candidate" | grep -F '${{ matrix.architecture }}'
+            readelf --file-header "$candidate" | grep -F 'Machine:' | grep -F '${{ matrix.machine }}'
+            readelf --dyn-syms --wide "$candidate" | grep -E 'yanxu_native_module_v2$'
+            max_glibc="$(grep -aoE 'GLIBC_[0-9]+\.[0-9]+' "$candidate" | sort -Vu | tail -1)"
+            test -n "$max_glibc"
+            test "$(printf '%s\n' GLIBC_2.17 "$max_glibc" | sort -V | tail -1)" = 'GLIBC_2.17'
+            if readelf --dynamic "$candidate" | grep -Eiq 'lib(mysql|maria|ssl|crypto)'; then
+              echo '发现未声明的数据库或 TLS 动态依赖'
+              exit 1
+            fi
+          done
+          diff \
+            <(nm -D --defined-only "$artifact" | awk '{print $3}' | sort) \
+            <(nm -D --defined-only "$published" | awk '{print $3}' | sort)
+      - name: 验证 macOS 构建与发布制品
+        if: contains(matrix.target, 'apple-darwin')
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifact="target/${{ matrix.target }}/release/libyanxu_mysql_native.dylib"
+          published="dist/${{ matrix.target }}/libyanxu_mysql_native.dylib"
+          for candidate in "$artifact" "$published"; do
+            test "$(lipo -archs "$candidate")" = '${{ matrix.architecture }}'
+            nm -gU "$candidate" | grep -E '(_)?yanxu_native_module_v2$'
+            otool -D "$candidate" | tail -n +2 | grep -Fx '@rpath/libyanxu_mysql_native.dylib'
+            if otool -L "$candidate" | grep -Eiq '(homebrew|lib(mysql|maria|ssl|crypto))'; then
+              echo '发现未声明的数据库或 TLS 动态依赖'
+              exit 1
+            fi
+          done
+          diff \
+            <(nm -gU "$artifact" | awk '{print $NF}' | sort) \
+            <(nm -gU "$published" | awk '{print $NF}' | sort)
+          codesign --verify --verbose=4 "$published"
+      - name: 验证 Windows 构建、ABI 导出与静态 CRT
+        if: contains(matrix.target, 'windows-msvc')
+        shell: pwsh
+        run: |
+          $artifact = "target/${{ matrix.target }}/release/yanxu_mysql_native.dll"
+          $published = "dist/${{ matrix.target }}/yanxu_mysql_native.dll"
+          foreach ($candidate in @($artifact, $published)) {
+            $headers = (& llvm-readobj --file-headers $candidate | Out-String)
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $exportDetails = (& llvm-readobj --coff-exports $candidate | Out-String)
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $imports = (& llvm-readobj --coff-imports $candidate | Out-String)
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($headers -notmatch '${{ matrix.machine }}') { throw 'unexpected PE machine' }
+            if ($exportDetails -notmatch 'Name: yanxu_native_module_v2') { throw 'missing ABI v2 export' }
+            if ($imports -match '(?i)VCRUNTIME|MSVCP|UCRTBASE') { throw 'dynamic MSVC runtime import found' }
+            if ($imports -match '(?i)lib(mysql|maria|ssl|crypto)') { throw 'unexpected database or TLS import found' }
+            $exports = [regex]::Matches($exportDetails, '(?m)^\s*Name:\s+(\S+)\s*$')
+            if ($exports.Count -ne 1 -or $exports[0].Groups[1].Value -ne 'yanxu_native_module_v2') {
+              throw 'unexpected native export surface'
+            }
+          }
+
+  metadata:
+    name: 新增元数据门禁
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          fetch-depth: 0
+      - name: 检查分支、PR 与新增提交
+        shell: sh
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_BRANCH: ${{ github.head_ref || github.ref_name }}
+          PR_TITLE: ${{ github.event.pull_request.title || '' }}
+          PR_BODY: ${{ github.event.pull_request.body || '' }}
+        run: |
+          set -eu
+          if printf '%s\n%s\n%s\n' "$HEAD_BRANCH" "$PR_TITLE" "$PR_BODY" | grep -Eiq 'co[d]ex'; then
+            echo '分支或 PR 元数据包含禁用词'
+            exit 1
+          fi
+          if test -n "$BASE_SHA" && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            if git log "$BASE_SHA"..HEAD --format='%H%n%an%n%ae%n%cn%n%ce%n%s%n%b' | grep -Eiq 'co[d]ex'; then
+              echo '新增提交元数据包含禁用词'
+              exit 1
+            fi
+          fi

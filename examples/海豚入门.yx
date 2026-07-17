@@ -1,0 +1,40 @@
+引「包:言库海豚」为 海豚；
+
+引「标准:环境」为 环境；
+
+定 参数列：列<文> 为 环境.参数（）；
+
+若 （（长度（参数列） 小于 1） 或 （长度（参数列） 大于 2）） 则
+    抛 「YANHAITUN_EXAMPLE_ARGUMENT：须传入 MySQL/MariaDB 连接地址，可选第二参数为根证书路径」；
+终
+
+令 TLS模式：文 为 「禁用」；
+
+令 连接选项：典 为 {「连接超时毫秒」：5000，「读取超时毫秒」：5000，「写入超时毫秒」：5000}；
+
+若 （长度（参数列） 等于 2） 则
+    置 TLS模式 为 「验证完整」；
+    置 连接选项【「根证书路径」】 为 参数列【1】；
+终
+
+定 数据库 为 海豚.打开配置（{「地址」：参数列【0】，「TLS」：TLS模式，「选项」：连接选项}）；
+
+数据库.执行（「DROP TABLE IF EXISTS yanxu_example_users」，【】）；
+
+数据库.执行（「CREATE TABLE yanxu_example_users(id BIGINT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(64) NOT NULL, profile JSON NOT NULL) ENGINE=InnoDB」，【】）；
+
+定 插入 为 数据库.预编译（「INSERT INTO yanxu_example_users(name, profile) VALUES(%s, %s)」）；
+
+插入.执行（【「子衿」，{「等级」：10，「标签」：【「言序」，「MySQL」】}】）；
+
+插入.关闭（）；
+
+定 等级条件 为 数据库.言据路径（「profile」，【「等级」】）.至少（10）；
+
+定 用户 为 数据库.查询（（「SELECT id, name, profile FROM yanxu_example_users WHERE 」 加 等级条件.SQL），等级条件.参数（））.首行（）；
+
+言 用户；
+
+数据库.执行（「DROP TABLE yanxu_example_users」，【】）；
+
+数据库.关闭（）；
