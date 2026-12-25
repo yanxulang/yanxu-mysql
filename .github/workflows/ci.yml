@@ -48,7 +48,7 @@ jobs:
         with:
           repository: YanXuLang/yanxu
           path: .yanxu/toolchain
-          ref: v1.1.12
+          ref: v1.2.1
       - name: 为 MySQL 与 MariaDB 配置真实 TLS
         shell: bash
         env:
@@ -170,7 +170,7 @@ jobs:
             --locked --manifest-path Cargo.toml --workspace --all-targets -- -D warnings
           cargo --config .cargo/config.toml test \
             --locked --manifest-path Cargo.toml --workspace
-      - name: 构建言序 1.1.12
+      - name: 构建言序 1.2.1
         run: cargo build --manifest-path .yanxu/toolchain/Cargo.toml --locked --release --bin yanxu
       - name: 清单、权限、制品与文档结构
         shell: sh
@@ -185,7 +185,7 @@ jobs:
           test "$(find examples -type f -name '*.yx' | wc -l)" -eq 1
           test "$(find benchmarks -type f -name '*.yx' | wc -l)" -eq 1
           test "$(find integration -type f -name '主.yx' | wc -l)" -eq 2
-          grep -F '言序 = ">=1.1.12"' 言序.toml
+          grep -F '言序 = ">=1.2.1"' 言序.toml
           grep -F '修订 = "v1.0.0"' 言序.toml
           grep -F '版 = "^1.0"' 言序.toml
           grep -F '许可 = "MIT"' 言序.toml
@@ -362,7 +362,7 @@ jobs:
         with:
           repository: YanXuLang/yanxu
           path: .yanxu/runtime
-          ref: v1.1.12
+          ref: v1.2.1
       - name: 构建言序工具链与原生单元测试
         run: |
           cargo build --manifest-path .yanxu/runtime/Cargo.toml --locked --release --bin yanxu

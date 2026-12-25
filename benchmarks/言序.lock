@@ -1,10 +1,10 @@
 lock_version = 2
-manifest_checksum = "a9fa2f577915f936b5f18f8c87bb36c8dea4e4ec5144e74e696bd97b9ded206c"
-target = "aarch64-apple-darwin"
-generator = "1.1.12"
+manifest_checksum = "cf1e5315569a8f23a6f15b7a49a1c9d17ec8873e5f678790472715748b31625a"
+target = "x86_64-unknown-linux-gnu"
+generator = "1.2.1"
 
 [root_dependencies]
-"言库海豚" = "言库海豚@1.0.0#a5b4b144f221-5775421d442a3f5e"
+"言库海豚" = "言库海豚@1.0.0#a5b4b144f221-8910795ebff26e2f"
 
 [root_dev_dependencies]
 
@@ -16,7 +16,7 @@ source = "git:https://github.com/yanxulang/yanxu-db.git"
 revision = "620e15c68350f4122cf42e4f7ea16da0c23891ef"
 checksum = "66de54972fc3e5211ca1704c589d46ab66c251781c20d11ad1710a9ec68309fd"
 entry = "src/言库.yx"
-target = "aarch64-apple-darwin"
+target = "x86_64-unknown-linux-gnu"
 minimum_yanxu = ">=1.1.11"
 
 [package.dependencies]
@@ -28,14 +28,14 @@ minimum_yanxu = ">=1.1.11"
 "默认" = "src/言库.yx"
 
 [[package]]
-id = "言库海豚@1.0.0#a5b4b144f221-5775421d442a3f5e"
+id = "言库海豚@1.0.0#a5b4b144f221-8910795ebff26e2f"
 name = "言库海豚"
 version = "1.0.0"
 source = "path:.."
-checksum = "5775421d442a3f5e77f265986c26d3b7bb21a81aad12c5c135acfbf8fb9e7793"
+checksum = "8910795ebff26e2fb9c743aa9ad14812eda7594c35ce24373d5bb9a24fbfa88c"
 entry = "src/言库海豚.yx"
-target = "aarch64-apple-darwin"
-minimum_yanxu = ">=1.1.12"
+target = "x86_64-unknown-linux-gnu"
+minimum_yanxu = ">=1.2.1"
 
 [package.dependencies]
 "言库" = "言库@1.0.0#52875d5e81f8-66de54972fc3e521"
@@ -45,10 +45,10 @@ minimum_yanxu = ">=1.1.12"
 
 [package.native]
 abi = 2
-target = "aarch64-apple-darwin"
-path = "dist/aarch64-apple-darwin/libyanxu_mysql_native.dylib"
-checksum = "fe951d3644553a72f0385a031e9bd823f7d27c39e3601405817996a924c7fd2b"
-size = 5198384
+target = "x86_64-unknown-linux-gnu"
+path = "dist/x86_64-unknown-linux-gnu/libyanxu_mysql_native.so"
+checksum = "7c2ff2e4274bf59928f4550a9ec541dc18f274092185d33f67f0539eef2c623d"
+size = 5060120
 
 [[package]]
 id = "言录@1.0.0#4aa44851d793-c54abeddd65b8ba4"
@@ -58,7 +58,7 @@ source = "git:https://github.com/yanxulang/yanxu-log.git"
 revision = "6922c55e52b6c18f0c676519f022bc980905b9a6"
 checksum = "c54abeddd65b8ba4c3ffe45e3715683d5a3939390344d02c37f7e6fa88dae73e"
 entry = "src/言录.yx"
-target = "aarch64-apple-darwin"
+target = "x86_64-unknown-linux-gnu"
 minimum_yanxu = ">=1.1.6"
 
 [package.dependencies]
@@ -75,7 +75,7 @@ source = "git:https://github.com/yanxulang/yanju.git"
 revision = "8d5c206982325ae8ff9a258c87368f308bcd393a"
 checksum = "def74ca3b32fd5040bccce9ecd79fb139ce290a4e65a1def1f8b8deb3ae4732d"
 entry = "src/言据.yx"
-target = "aarch64-apple-darwin"
+target = "x86_64-unknown-linux-gnu"
 minimum_yanxu = ">=1.1.6"
 
 [package.dependencies]
@@ -91,7 +91,7 @@ source = "git:https://github.com/yanxulang/yanxu-datetime.git"
 revision = "5e6322bd3ba9301c1db6fe12978fe3fab8bea535"
 checksum = "79cfd198d3944422c4cd058533d29daaa35b5cc6778055205f97e3cd6ebe695f"
 entry = "src/言时.yx"
-target = "aarch64-apple-darwin"
+target = "x86_64-unknown-linux-gnu"
 minimum_yanxu = ">=1.1.6"
 
 [package.dependencies]
