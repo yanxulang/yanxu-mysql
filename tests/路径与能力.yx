@@ -36,7 +36,7 @@
 
 测试.相等（顶层键.参数（）【0】，「$."状态"」）；
 
-定 索引计划：典 为 海豚.JSON索引建议（「users`; DROP TABLE audit; --」，「profile」，「idx_profile」，【「等级」】）；
+定 索引计划：典<文，任意> 为 海豚.JSON索引建议（「users`; DROP TABLE audit; --」，「profile」，「idx_profile」，【「等级」】）；
 
 测试.相等（索引计划【「表」】，「`users``; DROP TABLE audit; --`」）；
 
