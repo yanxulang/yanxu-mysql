@@ -16,14 +16,14 @@
 
 令 TLS模式：文 为 「禁用」；
 
-令 连接选项：典 为 {「连接超时毫秒」：5000，「读取超时毫秒」：5000，「写入超时毫秒」：5000}；
+令 连接选项：典<文，任意> 为 {「连接超时毫秒」：5000，「读取超时毫秒」：5000，「写入超时毫秒」：5000}；
 
 若 （长度（参数列） 等于 3） 则
     置 TLS模式 为 「验证完整」；
     置 连接选项【「根证书路径」】 为 参数列【2】；
 终
 
-定 连接配置：典 为 {「地址」：参数列【0】，「TLS」：TLS模式，「选项」：连接选项}；
+定 连接配置：典<文，任意> 为 {「地址」：参数列【0】，「TLS」：TLS模式，「选项」：连接选项}；
 
 定 数据库 为 海豚.打开配置（连接配置）；
 
@@ -68,7 +68,7 @@
 
 定 迁移乙 为 海豚.迁移（2，「增加迁移姓名」，「ALTER TABLE yanxu_driver_migration_target ADD COLUMN name VARCHAR(64)」，「ALTER TABLE yanxu_driver_migration_target DROP COLUMN name」）；
 
-定 各迁移：列 为 【迁移甲，迁移乙】；
+定 各迁移：列<任意> 为 【迁移甲，迁移乙】；
 
 定 当前数据库：文 为 数据库.信息（）【「当前数据库」】；
 
@@ -112,7 +112,7 @@
 
 测试.相等（长度（迁移器.已应用（）），0）；
 
-令 失败详情：典 为 {}；
+令 失败详情：典<文，任意> 为 {}；
 
 试 则
     迁移器.升级（【迁移甲，海豚.迁移（2，「故意失败」，「ALTER TABLE yanxu_missing_migration_table ADD COLUMN value VARCHAR(64)」，「」）】）；
@@ -186,7 +186,7 @@
 
 插入.关闭（）；
 
-令 唯一错误：典 为 {}；
+令 唯一错误：典<文，任意> 为 {}；
 
 试 则
     数据库.执行（「INSERT INTO yanxu_driver_public(name, profile, score, created_at) VALUES(%s, %s, %s, %s)」，【「子衿」，{}，1，「2026-07-17 00:00:00」】）；
@@ -204,11 +204,11 @@
 
 测试.相等（数据库.查询（（「SELECT count(*) AS count FROM yanxu_driver_public WHERE 」 加 标签条件.SQL），标签条件.参数（））.标量（），1）；
 
-定 往返资料：典 为 数据库.查询（「SELECT profile FROM yanxu_driver_public WHERE name = %s」，【「子衿」】）.首行（）【「profile」】；
+定 往返资料：典<文，任意> 为 数据库.查询（「SELECT profile FROM yanxu_driver_public WHERE name = %s」，【「子衿」】）.首行（）【「profile」】；
 
 测试.相等（往返资料【「等级」】，10）；
 
-定 往返标签：列 为 往返资料【「标签」】；
+定 往返标签：列<任意> 为 往返资料【「标签」】；
 
 测试.相等（长度（往返标签），2）；
 
@@ -216,7 +216,7 @@
 
 测试.相等（往返标签【1】，「数据库」）；
 
-定 结构：典 为 数据库.当前表结构（「yanxu_driver_public」）；
+定 结构：典<文，任意> 为 数据库.当前表结构（「yanxu_driver_public」）；
 
 测试.断言（结构【「存在」】，「结构反射应找到集成表」）；
 
@@ -236,7 +236,7 @@
 
 测试.相等（数据库.查询（「SELECT count(*) AS count FROM yanxu_driver_public WHERE name IN (%s, %s)」，【「青青」，「回滚项」】）.标量（），1）；
 
-令 超时详情：典 为 {}；
+令 超时详情：典<文，任意> 为 {}；
 
 试 则
     数据库.查询带选项（「SELECT SLEEP(0.2) AS slept」，【】，言库.执行选项（）.超时（20））；
